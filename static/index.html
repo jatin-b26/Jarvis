@@ -13,7 +13,8 @@
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
-         font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+         font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+         -webkit-text-size-adjust: 100%; }
   main { max-width: 640px; margin: 0 auto; padding: 24px 16px; }
   h1 { font-size: 20px; margin: 0 0 4px; }
   .sub { color: var(--muted); font-size: 14px; margin: 0 0 20px; }
@@ -21,20 +22,44 @@
   input { flex: 1; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
           background: var(--card); color: var(--text); font: inherit; }
   button { padding: 10px 16px; border: 0; border-radius: 8px; background: var(--accent); color: #fff;
-           font: inherit; cursor: pointer; }
+           font: inherit; cursor: pointer;
+           -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
   button.secondary { background: transparent; color: var(--text); border: 1px solid var(--line); }
   button:disabled { opacity: .45; cursor: default; }
   #log { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px;
-         margin: 16px 0; min-height: 280px; display: flex; flex-direction: column; gap: 8px; }
-  .msg { padding: 8px 12px; border-radius: 10px; max-width: 85%; white-space: pre-wrap; }
+         margin: 16px 0; min-height: 280px; max-height: 55vh; overflow-y: auto;
+         display: flex; flex-direction: column; gap: 8px; overscroll-behavior: contain; }
+  .msg { padding: 8px 12px; border-radius: 10px; max-width: 85%; white-space: pre-wrap; overflow-wrap: anywhere; }
   .jarvis { background: var(--jarvis); align-self: flex-start; }
   .caller { background: var(--caller); align-self: flex-end; }
-  .system { color: var(--muted); font-size: 13px; align-self: center; }
+  .system { color: var(--muted); font-size: 13px; align-self: center; text-align: center; max-width: 100%; }
   #phone { display: none; border: 2px solid var(--accent); border-radius: 12px; padding: 12px; margin: 16px 0;
            background: var(--card); }
   #phone h2 { font-size: 15px; margin: 0 0 6px; }
   #briefing { white-space: pre-wrap; margin: 0 0 10px; }
   #decline { background: #c92a2a; }
+  /* Hold-to-talk: never select text or open the callout/copy menu on a long press (iOS/Android). */
+  #talkBtn {
+    flex: 1; min-height: 56px; font-size: 17px; font-weight: 600; letter-spacing: .01em;
+    -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
+    touch-action: none;   /* holding must not scroll or zoom the page */
+  }
+  #talkBtn.listening { background: #2f9e44; }
+  @media (max-width: 480px) {
+    main { padding: 16px 12px calc(20px + env(safe-area-inset-bottom)); }
+    .row { flex-wrap: wrap; }
+    .row > input { flex: 1 1 100%; }
+    .row > button { flex: 1 1 auto; min-height: 44px; }
+    #startBtn, #sendBtn { flex: 1 1 100%; min-height: 48px; }
+    #hangupBtn { flex: 1 1 100%; min-height: 44px; }
+    #talkBtn { flex: 1 1 100%; min-height: 64px; font-size: 18px; }
+    #log { min-height: 220px; max-height: 45vh; }
+    .sub { margin-bottom: 12px; }
+    #turnForm { row-gap: 8px; }
+  }
+  @media (max-width: 480px) and (display-mode: standalone) {
+    main { padding-top: calc(16px + env(safe-area-inset-top)); }
+  }
 </style>
 </head>
 <body>
@@ -74,15 +99,16 @@
   </div>
 
   <form id="turnForm" class="row">
-    <input id="text" placeholder="Say something as the caller…" autocomplete="off" disabled>
+    <input id="text" placeholder="Say something as the caller…" autocomplete="off" autocapitalize="off"
+           enterkeyhint="send" disabled>
     <button id="sendBtn" disabled>Send</button>
     <button id="hangupBtn" type="button" class="secondary" disabled>Hang up</button>
   </form>
   <div class="row" style="margin-top:8px">
-    <button id="talkBtn" type="button" disabled style="flex:1">Hold to talk</button>
+    <button id="talkBtn" type="button" disabled>Hold to talk</button>
   </div>
   <p class="sub" style="margin-top:8px">Hold Space or the button to talk.</p>
-  <p class="sub" style="margin-top:8px">You can talk over Jarvis at any time: she stops, and only what you heard counts. Your voice is transcribed and then discarded. It is never saved.</p>
+  <p class="sub" style="margin-top:4px">You can talk over Jarvis at any time: she stops, and only what you heard counts. Your voice is transcribed and then discarded. It is never saved.</p>
 </main>
 
 <script>
@@ -532,6 +558,7 @@ async function startTalking(event) {
   recorder.start();
   recordStart = performance.now();
   talkBtn.textContent = "Listening… release to send";
+  talkBtn.classList.add("listening");
   if (!held) stopTalking();  // released while the browser was asking for mic permission
 }
 
@@ -549,6 +576,7 @@ function stopTalking() {
     discardClip = true;
     recorder.stop();
     talkBtn.textContent = "Hold to talk";
+    talkBtn.classList.remove("listening");
     return;
   }
   releasedAt = performance.now();
@@ -559,6 +587,7 @@ function stopTalking() {
     recordEnd = performance.now();
     finishing.stop();   // the mic itself stays open until the call ends
     talkBtn.textContent = "Hold to talk";
+    talkBtn.classList.remove("listening");
   }, TAIL_MS);
 }
 
@@ -576,6 +605,10 @@ talkBtn.addEventListener("pointerdown", startTalking);
 talkBtn.addEventListener("pointerup", stopTalking);
 talkBtn.addEventListener("pointercancel", stopTalking);   // the browser took the pointer away (e.g. a scroll)
 // No "pointerleave": sliding off the button no longer ends the recording (#912: a sentence cut off mid-way).
+// Long-press must not open the phone's copy/link/image menu (iOS callout / Android contextmenu).
+talkBtn.addEventListener("contextmenu", (event) => event.preventDefault());
+talkBtn.addEventListener("selectstart", (event) => event.preventDefault());
+talkBtn.addEventListener("dragstart", (event) => event.preventDefault());
 
 // Hold Space to talk (2026-11-26): the same as holding the button (0.4 s tail, barge-in, short presses ignored).
 // Key auto-repeat is ignored, and nothing happens while typing in a text box (the caller ID or the text field).

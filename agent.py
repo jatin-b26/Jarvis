@@ -1817,18 +1817,25 @@ def last_lines():
 
 def pick_filler(state, lang, turn, rng, kind="ack"):
     """The filler to play on this turn, or None (a skip, or "none" for the situation). Updates state
-    (last_filler, last_filler_turn). Shared by the live server (next_filler) and run_evals' simulation."""
+    (last_filler, last_filler_turn, last_filler_at). Shared by the live server (next_filler) and run_evals'
+    simulation. The page may ask again on the same slow turn (re-arm until a real sentence arrives): a
+    same-turn ask always gets a different line, never the random skip."""
     if kind == "none":
         return None
     last_turn = state.get("last_filler_turn")
-    if last_turn is not None and turn - last_turn <= 1:
-        return None  # one on the previous turn (or already this turn): skip
-    if rng.random() < FILLER_SKIP_SHARE:
-        return None
+    same_turn = last_turn == turn
+    if not same_turn:
+        # No filler on the previous turn unless the last one is already >3 s old (a long turn just
+        # ended: covering this wait beats the old always-skip). First filler of a turn only skips.
+        last_at = state.get("last_filler_at") or 0
+        if last_turn is not None and turn - last_turn == 1 and time.time() - last_at < 3.0:
+            return None
+        if rng.random() < FILLER_SKIP_SHARE:
+            return None
     group = FILLER_GROUPS[kind]["hinglish" if lang == "hinglish" else "english"]
     options = [o for o in group if o != state.get("last_filler")] or group
     choice = rng.choice(options)
-    state["last_filler"], state["last_filler_turn"] = choice, turn
+    state["last_filler"], state["last_filler_turn"], state["last_filler_at"] = choice, turn, time.time()
     return choice
 
 

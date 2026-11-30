@@ -397,14 +397,20 @@ document.getElementById("startBtn").onclick = async () => {
 // while it plays, the filler finishes first and the reply follows. Fast turns never hear it.
 let FILLER_AFTER_MS = 2000;   // set from the server at call start (JARVIS_FILLER_AFTER_S in .env)
 let fillerTimer = null;
+// Repeat fillers until a real sentence arrives: each attempt, if still nothing to play, asks again after
+// FILLER_REPEAT_MS (fillers are 1.8-3.2 s), so a slow turn hears filler -> different filler -> ... -> reply.
+const FILLER_REPEAT_MS = 2500;
 function armFiller(reply, since) {
   clearTimeout(fillerTimer);
-  fillerTimer = setTimeout(() => {
-    if (reply === current && reply.pending && !reply.cut && reply.items.length === 0 && !reply.fillerPlayed && !callOver) {
-      reply.fillerPlayed = true;
-      queueLine("filler", null);
-    }
-  }, Math.max(0, FILLER_AFTER_MS - (performance.now() - since)));
+  const stillWaiting = () =>
+    reply === current && reply.pending && !reply.cut && reply.items.length === 0 && !callOver;
+  const attempt = () => {
+    if (!stillWaiting()) return;
+    queueLine("filler", null).finally(() => {
+      if (stillWaiting()) fillerTimer = setTimeout(attempt, FILLER_REPEAT_MS);
+    });
+  };
+  fillerTimer = setTimeout(attempt, Math.max(0, FILLER_AFTER_MS - (performance.now() - since)));
 }
 
 // A caller turn, streamed: events arrive one per line (NDJSON) as the server produces them.

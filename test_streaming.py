@@ -850,8 +850,8 @@ agent.run_call = _orig_run_call
 agent.main_client, agent.MAIN_PROVIDER = real_main, real_provider
 agent.client.chat.completions.create = real_client_create
 
-# ---------- filler for slow turns (2026-11-25, rotation + threshold 2026-11-26) ----------
-print("filler: random cached line, no repeats, never on back-to-back turns, ~1/3 skipped")
+# ---------- filler for slow turns (2026-11-25, rotation + threshold 2026-11-26; re-arm 2026-11-27) ----------
+print("filler: random cached line, re-armed on the same slow turn, no back-to-back within 3s, ~1/3 skipped")
 client = server.app.test_client()
 real_cached = voice.cached_pcm
 ALL_FILLERS = set(agent.FILLER_LINES["english"]) | set(agent.FILLER_LINES["hinglish"])
@@ -875,24 +875,38 @@ for turn in range(1, 6):  # first non-skip
         break
 check("Hinglish filler: one of the 4 lines, cached audio", line in agent.FILLER_LINES["hinglish"]
       and len(r.data) == 4800 and r.mimetype == "audio/pcm" and len(agent.FILLER_LINES["hinglish"]) == 4)
-check("never on two turns in a row: the next turn is silent, logged as skipped",
+check("never on two turns in a row within 3s: the next turn is silent, logged as skipped",
       filler_on(turn + 1)[0] is None and client.get("/filler").data == b"" and events("filler_skipped"))
-check("never twice in one turn either", filler_on(turn)[0] is None)
-# Over many turns with a filler due every turn (the 2.0 s case): never back to back, never the same line twice
-# in a row, about a third of the eligible turns skipped, and so about 40% of turns get one.
+second, r2 = filler_on(turn)  # page re-ask on the SAME slow turn
+check("same turn re-ask gets a different line (re-arm), not silence",
+      second is not None and second != line and r2.data and second in agent.FILLER_LINES["hinglish"])
+third = filler_on(turn)[0]  # third ask: hinglish ack has only 2 lines, so it rotates back, never stuck on one
+check("same turn third ask is not a skip and not the line still playing", third is not None and third != second)
+# Over many turns with a filler due every turn (the 2.0 s case): never back to back across turns
+# (last_filler_at is just set, so turn+1 within 3s still skips), never the same line twice in a row,
+# about a third of the eligible turns skipped, and so about 40% of turns get one.
 agent.filler_random = __import__("random").Random(11)
 agent.call_state.pop("last_filler", None), agent.call_state.pop("last_filler_turn", None)
+agent.call_state.pop("last_filler_at", None)
 agent.call_state["speech_lang"] = "english"
 plays = [(t, filler_on(t)[0]) for t in range(100, 400)]
 played = [(t, l) for t, l in plays if l]
 check("English, no context (acknowledgement): the 3 ack lines, all used",
       {l for _, l in played} == set(agent.FILLER_GROUPS["ack"]["english"]))
-check("never on two turns in a row", all(b[0] - a[0] >= 2 for a, b in zip(played, played[1:])))
+check("never on two turns in a row (simulated calls are <3s apart)", all(b[0] - a[0] >= 2 for a, b in zip(played, played[1:])))
 check("never the same line twice in a row", all(a[1] != b[1] for a, b in zip(played, played[1:])))
 eligible = [l for (t, l), prev in zip(plays[1:], plays) if not prev[1]]
 skip_share = sum(1 for l in eligible if l is None) / len(eligible)
 check(f"random skip about a third of eligible turns ({skip_share:.0%}); filler on {len(played) / len(plays):.0%} of turns",
       0.25 <= skip_share <= 0.42 and 0.33 <= len(played) / len(plays) <= 0.47)
+# A previous turn's filler that is already >3s old no longer blocks the next turn.
+agent.call_state["last_filler_turn"] = 50
+agent.call_state["last_filler_at"] = time.time() - 5.0
+agent.call_state.pop("last_filler", None)
+_rng_save = agent.filler_random
+agent.filler_random = type("NoSkip", (), {"random": lambda self: 0.99, "choice": lambda self, o: o[0]})()
+check("next turn allowed when the last filler is >3s old", filler_on(51)[0] is not None)
+agent.filler_random = _rng_save
 check("never in the model's history", not any(f in json.dumps(agent.call_state["messages"]) for f in ALL_FILLERS))
 voice.cached_pcm = lambda text, lang: None
 agent.filler_random = type("NoSkip", (), {"random": lambda self: 0.99, "choice": lambda self, o: o[0]})()
@@ -913,9 +927,10 @@ check("every filler is in the cached set for its own language (lists differ in l
 import run_evals as _re3
 check("eval filler echo: 'Hmm...' then 'Hmm, okay' counts; 'Achha...' then 'Accha theek hai' counts; 'Right...' then 'Okay' doesn't",
       _re3.filler_echo("Hmm...", "Hmm, okay.") and _re3.filler_echo("Achha...", "Accha theek hai.") and not _re3.filler_echo("Right...", "Okay."))
-check("page: filler once per turn, only while no line has arrived, cleared on barge-in",
-      "FILLER_AFTER_MS" in page and "reply.fillerPlayed = true" in page and "reply.items.length === 0" in page
-      and "clearTimeout(fillerTimer)" in page and 'queueLine("filler", null)' in page)
+check("page: filler re-arms until a line arrives, only while nothing has arrived, cleared on barge-in",
+      "FILLER_AFTER_MS" in page and "FILLER_REPEAT_MS" in page and "reply.items.length === 0" in page
+      and "clearTimeout(fillerTimer)" in page and 'queueLine("filler", null)' in page
+      and "stillWaiting()" in page and ".finally(" in page)
 
 # ---------- #1404: reason missing in the call but already answered -> the model retries ----------
 print("#1404: 'aise hi' already answered -> no code line, the model fixes the call and rings")

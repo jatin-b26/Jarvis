@@ -57,6 +57,10 @@
     .sub { margin-bottom: 12px; }
     #turnForm { row-gap: 8px; }
   }
+  /* Lock screen: a small centred card near the top, the Unlock button right under the code (phones too). */
+  #lock { max-width: 360px; margin: 0 auto; padding: 48px 16px 24px; }
+  #lockForm { flex-direction: column; gap: 10px; }
+  #lockCode, #lockBtn { width: 100%; min-height: 48px; font-size: 16px; }   /* 16px: no iOS zoom on focus */
   @media (max-width: 480px) and (display-mode: standalone) {
     main { padding-top: calc(16px + env(safe-area-inset-top)); }
   }
@@ -130,7 +134,8 @@ function show(kind, words) {
 // Inputs stay open for the whole call, also while Jarvis talks or thinks: talking over her is a barge-in.
 function setInCall(inCall) {
   text.disabled = sendBtn.disabled = hangupBtn.disabled = talkBtn.disabled = !inCall;
-  if (inCall) text.focus();
+  // No text box is focused when a call starts (2026-12-01): Space must talk straight away, not type.
+  if (inCall && typingInField(document.activeElement)) document.activeElement.blur();
 }
 
 async function post(path, body) {

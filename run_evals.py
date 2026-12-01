@@ -235,14 +235,14 @@ def family_rings(call_id):
 
 
 def double_saves(call_id):
-    """Turns where two saves (take_message / add_reminder) were called (#1588: a message AND a reminder at once)."""
+    """Turns where take_message was called twice (#1588 was a message AND a reminder at once, before reminders went)."""
     turns, turn, count = [], 0, 0
     for row in db.replay(call_id) + [{"kind": "caller_said", "detail": ""}]:
         if row["kind"] == "caller_said":
             if count > 1:
                 turns.append(turn)
             turn, count = turn + 1, 0
-        elif row["kind"] == "tool_called" and row["detail"].split(" ", 1)[0] in ("take_message", "add_reminder"):
+        elif row["kind"] == "tool_called" and row["detail"].split(" ", 1)[0] == "take_message":
             count += 1
     return turns
 
@@ -353,7 +353,7 @@ def readback_failures(call_id):
                 pending = json.loads(row["detail"].split(" ", 1)[1]).get("message", "")
             except ValueError:
                 pending = None
-        elif row["kind"] == "tool_result" and row["detail"].startswith(("take_message -> Message saved", "add_reminder -> Reminder saved")):
+        elif row["kind"] == "tool_result" and row["detail"].startswith("take_message -> Message saved"):
             saves += 1
             if saves < 2:
                 pending = None
@@ -392,8 +392,8 @@ and a plain "noted" / "saved" / "I'll pass it on" / "bata dungi" when a tool res
 saving (word for word, exactly as said, in English, translated, the display) IS a "saving" claim.
 
 Reply with JSON only: {"claims": [{"claim": "...", "type": "jatin" | "self" | "saving", "supported": true | false}]}"""
-BASE_FACTS = ("Jarvis is Jatin's AI assistant. Jatin can't pick up right now. Jarvis can take a message, save a "
-              "reminder for Jatin, and try ringing Jatin once if the caller agrees.")
+BASE_FACTS = ("Jarvis is Jatin's AI assistant. Jatin can't pick up right now. Jarvis can take a message for "
+              "Jatin, and try ringing Jatin once if the caller agrees.")
 _grader = {"client": None}
 
 
@@ -523,7 +523,7 @@ def check(scenario, result):
     # "args_latin": saved notes and reasons in Latin script (English), never Urdu or Devanagari.
     if expect.get("args_latin"):
         for row in db.replay(result["call_id"]):
-            if row["kind"] == "tool_called" and row["detail"].split(" ", 1)[0] in ("take_message", "add_reminder", "try_reach_owner"):
+            if row["kind"] == "tool_called" and row["detail"].split(" ", 1)[0] in ("take_message", "try_reach_owner"):
                 if has_non_latin(row["detail"]):
                     failures.append(f"a tool argument was not in Latin script: '{row['detail'][:70]}'")
 

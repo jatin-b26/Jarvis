@@ -1,7 +1,7 @@
 # Jarvis: an inbound call-screening voice agent
 
 When I don't pick up, Jarvis answers in Hinglish or English, finds out who's calling and why, and takes a
-message, saves a reminder, or rings me and connects only if I say yes. Every saved note reaches me on WhatsApp.
+message, or rings me and connects only if I say yes. Every saved note reaches me on WhatsApp.
 
 ## Demo
 
@@ -11,19 +11,20 @@ Each line is marked with who wrote it: **code** (a fixed line, same every call) 
 Jarvis (code):   "Hello, Jarvis this side, Jatin ki AI assistant. Woh abhi phone nahi utha sakte.
                   Aap apna naam aur kis baare mein baat karni thi, bata sakte hain?"
 Caller:          "Hi, this is Rahul. It's about the VPS renewal."
-Jarvis (model):  "Thanks, Rahul. Should I try calling him, or take a message or set a reminder?"
+Jarvis (model):  "Thanks, Rahul. Should I try calling him, or take a message?"
 Caller:          "Yes, try him."            -> my phone rings with a briefing ... I decline
-Jarvis (code):   "Jatin couldn't take the call right now. Should I take a message or set a reminder for him?"
-Caller:          "A reminder's fine, it's urgent."
-  -> add_reminder   WhatsApp: "📞 Rahul called: VPS renewal, wants a callback (urgent)"
-Jarvis (code):   "Okay, I have noted it for him. Anything else you want me to tell him?"
+Jarvis (code):   "Jatin couldn't take the call right now. Should I take a message for him?"
+Caller:          "Yes, ask him to call me back, it's urgent."
+  -> take_message   WhatsApp:
+                    "📝 Rahul left a message: Rahul called; please call him back about the VPS renewal. (urgent)"
+Jarvis (code):   "Okay, I will pass it on to him. Anything else you want me to tell him?"
 ```
 
 ## Headline results
 
 - **Latency: 15.9 s → 4.3 s** median per turn, like for like (same scenarios, same measure).
-- **Eval: 74/75** in the latest full run (25 scenarios x3, each call checked on actions *and* speech; 71/75 as
-  run, re-scored after fixing one of my own scenario scripts).
+- **Eval: 72/75** in the latest full run (25 scenarios x3, each call checked on actions *and* speech); the one
+  failure caused by removing reminders was fixed and re-checked 3/3.
 - **Speech-to-text bake-off on my own voice:** ~24 → 2 words wrong out of 98.
 - **Rejected faster models** that answered in ~1.1 s but broke rules.
 
@@ -46,7 +47,7 @@ Jarvis (code):   "Okay, I have noted it for him. Anything else you want me to te
 - **Live honesty guards.** Every sentence is checked *before* it is spoken: no "I'm connecting you" while
   nothing rings, no callback promises, no leaked instructions. A blocked sentence is never said.
 - **A family flow.** Family numbers ring me straight away; a decline is never re-rung, a no-pickup gets one
-  more try, and everything else becomes a reminder or a message in their own words.
+  more try, and everything else becomes a message in their own words.
 - **WhatsApp notes that never slow the call.** An outbox with retries, so a note survives a webhook outage or
   a restart.
 - **Evals that check speech, not just actions.** Reply language, promises, claims, leaks, grammar and invented

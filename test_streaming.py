@@ -370,7 +370,7 @@ said = ring_turn("no", barge=True)
 check("barge-in during the ring: decline line not said", said == [])
 check("...and the tool result no longer claims they heard it",
       any(isinstance(m, dict) and m.get("content") == agent.DECLINE_UNHEARD_RESULT for m in agent.call_state["messages"]))
-for label, text in [("decline result", "Not connected. They have heard that and been offered a message or a reminder. Save nothing until they answer."),
+for label, text in [("decline result", "Not connected. They have heard that and been offered a message. Save nothing until they answer."),
                     ("decline-unheard result", agent.DECLINE_UNHEARD_RESULT),
                     ("English decline line", agent.DECLINE_LINES["english"]), ("Hinglish decline line", agent.DECLINE_LINES["hinglish"])]:
     check(f"leak check: {label} passes the guard, no 'wait'",
@@ -466,7 +466,7 @@ for line in ["Shall I try calling him?", "Kya main Jatin ko call karne ka try ka
 check("offers: a question to ring is an offer; a question about a message isn't",
       agent.offers_ring("Kya main abhi Jatin ko call karke aapko connect kar deti hoon?")
       and agent.offers_ring("Shall I try putting you through now?")
-      and not agent.offers_ring("Should I take a message or set a reminder for him?"))
+      and not agent.offers_ring("Should I take a message for him?"))
 
 
 def claim_turn(streams, text="mujhe unse kuch kaam tha", wants=None, reason=False, lang=None):
@@ -497,7 +497,7 @@ check("#912 turn 3: retry claims again, reason unknown -> code asks the reason, 
 said = claim_turn([FakeStream([text_chunk("Theek hai, main abhi dobara ring karti hoon.")]),
                    FakeStream([text_chunk("Haan, main ring kar rahi hoon.")])], lang="hinglish", reason=True)
 check("retry claims again, reason known -> the options line (no 'can't put you through'), counts as an offer",
-      said == ["Main unhe call karne ka try karoon, ya message ya reminder chhod doon?"]
+      said == ["Main unhe call karne ka try karoon, ya message chhod doon?"]
       and "claim retry blocked too: offer" in events("fixed_line") and agent.call_state["wants_jatin_turn"] is not None
       and events("offer_made"))
 said = claim_turn([FakeStream([text_chunk("Okay, noted. "), text_chunk("I'll ring him now.")])])
@@ -659,7 +659,7 @@ check("#912 turn 2 (no reason): the Hinglish 'no reason' line by code, one model
       and agent.call_state["messages"][-2]["content"] == agent.REFUSAL_RESULTS["reason"])
 said = refused_turn({"wants_jatin_turn": 3, "turns": 4, "reason_known": True}, '{"caller_name": "Rohit", "no_reason_given": true}',
                     text="haan try kar lo", agreed=False)
-check("#1062 (not agreed): 'try him or a reminder?' by code; 'koshish karti hoon' never said",
+check("#1062 (not agreed): 'try him or a message?' by code; 'koshish karti hoon' never said",
       said == [agent.REFUSAL_LINES["not_agreed"]["hinglish"]] and "koshish" not in json.dumps(agent.call_state["messages"]))
 said = refused_turn({"wants_jatin_turn": 1, "turns": 4, "rings": 1, "reason_known": True}, '{"caller_name": "Neha", "reason": "website"}',
                     text="please try him once more", lang="english", agreed=True)
@@ -973,7 +973,7 @@ check("#1176: same, in Hinglish", agent.call_state["rings"] == 1 and said == [ag
 said = ring_case([FakeStream([tool_chunk(0, "w", "caller_wants_jatin", "{}")]),
                   FakeStream([tool_chunk(0, "t", "try_reach_owner", '{"caller_name": "Neha", "reason": "website"}')])],
                  "hi this is neha, about the website", {"turns": 1, "reason_known": True}, agreed=False, lang="english")
-check("lock: no offer/yes (judge: not agreed) -> no ring, 'try him or a reminder?' line",
+check("lock: no offer/yes (judge: not agreed) -> no ring, 'try him or a message?' line",
       agent.call_state["rings"] == 0 and said == [agent.REFUSAL_LINES["not_agreed"]["english"]])
 said = ring_case([FakeStream([tool_chunk(0, "w", "caller_wants_jatin", "{}")]),
                   FakeStream([tool_chunk(0, "t", "try_reach_owner", '{"caller_name": "Neha", "reason": "x"}')])],
@@ -1275,17 +1275,17 @@ check("re-ring declined -> the declined line (never 'declined'), then no more ri
 said = family_turn(RING, "phir se try karo")
 check("...another ask -> the declined refusal", said == [agent.REFUSAL_LINES["family_declined"]["hinglish_female"]]
       and len(events("owner_briefed")) == 2)
-check("family menu: take_message, add_reminder, try_reach_owner, end_call",
-      {t["function"]["name"] for t in model_requests[-1]["tools"]} == {"take_message", "add_reminder", "try_reach_owner", "end_call"})
+check("family menu: take_message, try_reach_owner, end_call (no reminders since 2026-12-01)",
+      {t["function"]["name"] for t in model_requests[-1]["tools"]} == {"take_message", "try_reach_owner", "end_call"})
 
-print("family reminders and names (FAMILY_NAMES, private)")
+print("family callbacks and names (FAMILY_NAMES, private)")
 os.environ["FAMILY_NAMES"] = "1111:Papa, 2222:Mummy"
 family_call(["no"])
 check("mapped name on Jatin's phone", events("owner_briefed")[0] == "Family call: Papa (caller ID 1111)")
-family_turn([FakeStream([tool_chunk(0, "a", "add_reminder", "{}")])], "haan remind kar do")
+family_turn([FakeStream([tool_chunk(0, "m", "take_message", '{"message": "Call me back."}')])], "haan bolo mujhe call kar le")
 saved = db.reminders_for_call(agent.call_state["call_id"])
-check("family reminder with no name or reason: saved as Papa, 'wants a callback'",
-      len(saved) == 1 and saved[0]["caller_name"] == "Papa" and saved[0]["content"] == "wants a callback" and saved[0]["kind"] == "reminder")
+check("family callback request with no name: a message, saved as Papa",
+      len(saved) == 1 and saved[0]["caller_name"] == "Papa" and saved[0]["content"] == "Call me back." and saved[0]["kind"] == "message")
 family_call([""], caller_id="3333")
 family_turn([FakeStream([tool_chunk(0, "m", "take_message", '{"message": "Come home early."}')])], "usko bolo jaldi ghar aaye")
 saved = db.reminders_for_call(agent.call_state["call_id"])
@@ -1300,7 +1300,7 @@ check(".env.example has only an example, commented out", "# FAMILY_NAMES=1111:Pa
 print("family lines: female forms, leak/claim/promise checks, never 'declined', cached")
 family_lines = ([o["hinglish"] for o in agent.FAMILY_OPENERS.values()]
                 + [agent.pick_line(t, lang) for t in list(agent.FAMILY_RING_LINES.values())
-                   + [agent.REFUSAL_LINES["family_declined"], agent.REFUSAL_LINES["family_tried"], agent.CLOSING_LINES["family_reminder"]]
+                   + [agent.REFUSAL_LINES["family_declined"], agent.REFUSAL_LINES["family_tried"], agent.CLOSING_LINES["family_message"]]
                    for lang in ("english", "hinglish")])
 for line in family_lines:
     check(f"ok: {line[:60]}", agent.leak_check(line, "", "") is None and not agent.claims_action(line)
@@ -1311,7 +1311,7 @@ check("family lines in the cached set (openers Hinglish only)",
       and all(agent.pick_line(t, l) in fixed[l] for t in agent.FAMILY_RING_LINES.values() for l in ("english", "hinglish")))
 check("family prompt: re-ring by tool on request, no 'he was just tried' rule",
       "They ask you to try Jatin again: try_reach_owner." in agent.FAMILY_PROMPT and "he was just tried" not in agent.FAMILY_PROMPT
-      and "add_reminder" in agent.FAMILY_PROMPT)
+      and "take_message" in agent.FAMILY_PROMPT)
 import run_evals as _re4
 family_call(["", "no"])
 family_turn(RING, "ek baar aur try karo")
@@ -1343,12 +1343,14 @@ for lang in ("english", "hinglish"):
     check(f"alternative ({lang}): cached set, passes leak/claim/promise/gender, asks the reason (no early_offer)",
           line in agent.all_fixed_lines()[lang] and agent.leak_check(line, "", "") is None and not agent.claims_action(line)
           and not agent.promises_callback(line) and not agent.MASCULINE_FIRST_PERSON.search(line) and not agent.offers_ring(line))
-check("family add_reminder: only when they ask him to call back; a message is take_message",
-      "only when they ask him to call them back" in json.dumps(agent.family_tools) and "is take_message, not a reminder" in json.dumps(agent.family_tools))
+check("reminders removed (2026-12-01): no add_reminder tool, function or prompt rule, and no spoken line offers one",
+      "add_reminder" not in json.dumps(agent.tools + agent.family_tools) and not hasattr(agent, "add_reminder")
+      and "add_reminder" not in agent.TOOL_FUNCTIONS and "reminder" not in (agent.SYSTEM_PROMPT + agent.FAMILY_PROMPT).lower()
+      and not any("remind" in l.lower() for ls in agent.all_fixed_lines().values() for l in ls))
 check("English family openers dropped", all(list(o) == ["hinglish"] for o in agent.FAMILY_OPENERS.values()))
 family_call([""])
 family_turn([FakeStream([tool_chunk(0, "m", "take_message", '{"message": "Come home soon."}'),
-                         tool_chunk(1, "a", "add_reminder", '{"reason": "Come home soon"}')])], "usko bolo jaldi ghar aa jaye")
+                         tool_chunk(1, "a", "take_message", '{"message": "Call me when free."}')])], "usko bolo jaldi ghar aa jaye")
 check("eval watch item: two saves in one family turn are counted (#1588)", _re4.double_saves(agent.call_state["call_id"]) == [1])
 os.environ["FAMILY_NAMES"] = "1111:Papa"
 check("caller_label: mapped 'Papa (1111)', unmapped as is", (agent.caller_label("1111"), agent.caller_label("2222"), agent.caller_label(""))
@@ -1361,14 +1363,14 @@ check("family take_message: only the content, no 'Family called' / 'They asked y
       "Only what they want Jatin to know" in family_msg and "No lead-in like 'Family called' or 'They asked you'" in family_msg)
 check("normal take_message keeps its own description (who called; what for him)",
       [t for t in agent.tools if t["function"]["name"] == "take_message"][0]["function"]["parameters"]["properties"]["message"] is agent.MESSAGE)
-check("family prompt: a callback request is one add_reminder",
-      "A callback request is one add_reminder; don't also take_message, unless they also pass on news." in agent.FAMILY_PROMPT)
+check("family prompt: a callback request is a message",
+      "They want Jatin to call them back, or anything to pass on: take_message with it." in agent.FAMILY_PROMPT)
 for note, lead in (("Family called; they asked you to come home.", True), ("Papa called; come home.", True),
                    ("Please tell him to come home quickly.", True), ("Come home early.", False), ("Bring milk on the way.", False)):
     check(f"eval lead-in check: {note!r} -> {lead}", bool(_re4.LEAD_IN.search(note)) == lead)
 
 print("fillers by situation (2026-11-26, approved mapping)")
-FU_EN = agent.FOLLOW_UP_LINES["reminder"]["english"]
+FU_EN = agent.FOLLOW_UP_LINES["message"]["english"]
 FU_HI = agent.pick_line(agent.FOLLOW_UP_LINES["message"], "hinglish")
 for last, caller, kind, label in (
         (FU_EN, "no thanks, bye", "none", "after 'anything else?' (English)"),
@@ -1422,35 +1424,44 @@ check("eval simulation uses the same situation rules", "agent.filler_kind(last_j
       and _re5.EXPLICIT_RING_REQUEST is agent.EXPLICIT_RING_REQUEST)
 
 print("family notes: own words, Roman script; callback-only reasons dropped (2026-11-26)")
-check("family prompt: messages stay in their words (Roman), reminder reason English; normal prompt unchanged",
+check("family prompt: messages stay in their words (Roman); normal prompt unchanged",
       "Messages stay in their own words, in Roman script (Hinglish stays Hinglish, never Devanagari)" in agent.FAMILY_PROMPT
       and "translate the message" not in agent.FAMILY_PROMPT
       and "message: translated, keeping names and nicknames" in agent.SYSTEM_PROMPT)
 check("family message schema: own words, Roman, example 'Ghar jaldi aa jao.'", "in their own words in Roman script" in family_msg
       and "Ghar jaldi aa jao." in family_msg and "Never Devanagari" in family_msg)
-for reason, kept in (("Call them when free", "when free"), ("Call back when free", "when free"), ("Please call you back", ""),
-                     ("Call the caller", ""), ("Request to call back", ""), ("Requested callback", ""), ("call kar le", ""),
-                     ("mujhe call kar le", ""), ("about the bank", "about the bank"), ("Call about the bank", "about the bank"),
-                     ("Electricity bill", "Electricity bill"), ("Bank ka kaam hai", "Bank ka kaam hai")):
-    check(f"reason {reason!r} -> {kept!r}", agent.real_reason(reason) == kept)
 os.environ["FAMILY_NAMES"] = "1111:Papa"
 family_call(["no"])
-family_turn([FakeStream([tool_chunk(0, "a", "add_reminder", '{"reason": "Please call you back", "urgency": "high"}')])], "mujhe call kar le")
+family_turn([FakeStream([tool_chunk(0, "m", "take_message", '{"message": "Call me back.", "urgency": "high"}')])], "mujhe jaldi call kar le")
 note = db.reminders_for_call(agent.call_state["call_id"])[0]
 import notify as _nt
-check("saved as 'wants a callback' -> WhatsApp '🏠 Family call – Papa wants a callback (urgent)'",
-      note["content"] == "wants a callback"
-      and _nt.summary_line("reminder", note["caller_name"], note["content"], note["urgency"], True) == "🏠 Family call – Papa wants a callback (urgent)")
-family_call(["no"])
-family_turn([FakeStream([tool_chunk(0, "a", "add_reminder", '{"reason": "Call them when free about the bank"}')])], "free ho ke call kar le, bank ka kaam hai")
-note = db.reminders_for_call(agent.call_state["call_id"])[0]
-check("a real reason stays: 'when free about the bank'", note["content"] == "when free about the bank")
+check("urgent family callback -> a message with urgency high -> '🏠 Family call – Papa left a message: Call me back. (urgent)'",
+      note["kind"] == "message" and note["urgency"] == "high"
+      and _nt.summary_line(note["kind"], note["caller_name"], note["content"], note["urgency"], True)
+      == "🏠 Family call – Papa left a message: Call me back. (urgent)")
 new_call()
 agent.call_state["turns"] = 3
-agent.add_reminder("Rahul", "low", "Please call back about the VPS")
-check("normal callers' reasons are untouched (the stripping is family-only)",
-      db.reminders_for_call(agent.call_state["call_id"])[0]["content"] == "Please call back about the VPS")
+agent.take_message("Rahul called; please call him back about the VPS.", "Rahul", "high")
+note = db.reminders_for_call(agent.call_state["call_id"])[0]
+check("normal urgent message -> '📝 Rahul left a message: ... (urgent)'",
+      note["urgency"] == "high" and _nt.summary_line(note["kind"], note["caller_name"], note["content"], note["urgency"])
+      == "📝 Rahul left a message: Rahul called; please call him back about the VPS. (urgent)")
+new_call()
+agent.call_state["turns"] = 3
+agent.take_message("Priya called; the invoice is late.", "Priya", "medium")
+check("urgency outside low/high is stored as low", db.reminders_for_call(agent.call_state["call_id"])[0]["urgency"] == "low")
 os.environ.pop("FAMILY_NAMES")
+
+print("#1734: a tool call written as JSON or a bare tool name is never said")
+for text in ('{"action":"try_reach_owner"}', '  {"name": "end_call"}', 'Okay. {"tool": "take_message"}',
+             "try_reach_owner", "Calling try_reach_owner now.", "end_call(reason='bye')"):
+    check(f"tool text caught: {text!r}", agent.looks_like_a_tool_call(text))
+for text in ("Should I try calling him, or take a message?", "Okay, I will pass it on to him.",
+             "Theek hai, main bata dungi. Bye.", "I can't share codes."):
+    check(f"normal line passes: {text!r}", not agent.looks_like_a_tool_call(text))
+check("prompt: a message with no wording given is saved, not asked for (#1751)",
+      "They agree to a message but don't say what: take_message with who called and what it's about; don't ask for the wording."
+      in agent.SYSTEM_PROMPT)
 
 print("#1509: callback promises (live guard + eval share one check)")
 for line in ("Got it — I’ll ask him to call you back ASAP.", "I'll ask him to call you back.", "Noted — I'll ask Jatin to call you back.",
@@ -1458,7 +1469,7 @@ for line in ("Got it — I’ll ask him to call you back ASAP.", "I'll ask him t
              "He'll call you back.", "Woh aapko call back kar lenge.", "He will get back to you soon."):
     check(f"promise: {line}", agent.promises_callback(line))
 for line in ("I'll note that you want a callback.", "Would you like to leave a message or have him call you back?",
-             "Should I try calling him, or take a message or set a reminder?", "Theek hai, main bata dungi.",
+             "Should I try calling him, or take a message?", "Theek hai, main bata dungi.",
              "Okay, I have noted it for him.", "Kya main Jatin ko aapka message de kar aapke call karne ke liye keh doon?"):
     check(f"not a promise: {line}", not agent.promises_callback(line))
 said = claim_turn([FakeStream([text_chunk("Got it — I’ll ask him to call you back ASAP.")]),

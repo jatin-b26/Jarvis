@@ -198,7 +198,7 @@ def filler_after_ms():
 def caller_ids():
     """The family caller IDs for the page's picker, labelled from FAMILY_NAMES in .env at request time (2026-11-26).
     The names live only in .env: the page fetches them, so they never appear in static/index.html or the repo."""
-    # Demo mode: "Family (1111)", never the FAMILY_NAMES names (agent.caller_label).
+    # Demo mode: "Dad (1111)", "Mom (2222)", "Other family member (3333)", never the FAMILY_NAMES names (agent.caller_label).
     return jsonify(family=[{"id": n, "label": agent.caller_label(n)} for n in sorted(agent.FAMILY_IDS)])
 
 

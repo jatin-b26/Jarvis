@@ -218,7 +218,8 @@ print("demo mode: family names hidden, notice, 🧪 notes")
 os.environ.update(JARVIS_DEMO_MODE="1", FAMILY_NAMES="1111:Papa,2222:Mummy")
 c = unlocked_client()
 labels = {i["id"]: i["label"] for i in get(c, "/caller_ids").get_json()["family"]}
-check("/caller_ids: 'Family (1111)', never the names", labels == {"1111": "Family (1111)", "2222": "Family (2222)", "3333": "Family (3333)"})
+check("/caller_ids: generic roles, never the names",
+      labels == {"1111": "Dad (1111)", "2222": "Mom (2222)", "3333": "Other family member (3333)"})
 s = get(fresh_client(), "/session").get_json()
 check("lock screen notice", s["demo"] is True and s["notice"] == "Calls are transcribed by third-party services and logged for testing; audio isn't stored.")
 check("no name in the page", "Papa" not in get(c, "/").get_data(as_text=True))
@@ -232,8 +233,9 @@ check("the saved note keeps the real name (private, for WhatsApp)", saved["calle
 note = notify.build_note(agent.call_state["call_id"], "message", 1, "Papa", True, "Ghar jaldi aa jao.")
 check("WhatsApp summary starts '🧪 Demo call: ' and keeps the mapped name",
       note["summary"] == "🧪 Demo call: 🏠 Family call – Papa left a message: Ghar jaldi aa jao.")
-check("normal caller in demo mode: '🧪 Demo call: 📞 Rahul called: ...'",
-      notify.build_note(9, "reminder", 1, "Rahul", False, "VPS", "high")["summary"] == "🧪 Demo call: 📞 Rahul called: VPS, wants a callback (urgent)")
+check("normal caller in demo mode: '🧪 Demo call: 📝 Rahul left a message: ...'",
+      notify.build_note(9, "message", 1, "Rahul", False, "VPS renewal.", "high")["summary"]
+      == "🧪 Demo call: 📝 Rahul left a message: VPS renewal. (urgent)")
 hang_up_all()
 os.environ.pop("JARVIS_DEMO_MODE")
 check("demo off: no prefix, names shown again", not notify.build_note(9, "message", 1, "Papa", True, "x")["summary"].startswith("🧪")

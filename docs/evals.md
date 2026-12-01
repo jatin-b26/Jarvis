@@ -13,12 +13,13 @@ callback or timing promises, no ringing claims, no leaked instructions, no readi
 the caller's goodbye, grammar that matches the voice's gender, and invented claims (an LLM grader, itself
 validated on 29 labelled replies: 28/29 in each of three runs, every must-flag caught).
 
-Latest full run (#1571-1645): **71/75 as run**. Three of the four failures were my own scenario script (a
-"bye" line the call correctly never reached); fixed and re-scored offline, **74/75**. The fourth (a family
-caller's message saved twice, as a message and a reminder) led to a prompt rule, and the family-only runs
-since are 27/27. Changes made after the last full run (situation-aware fillers, family notes in the caller's
-own words, callback-only reminder reasons dropped) are covered by unit tests only. Plus **750 zero-cost unit
-checks** (fake model, fake speech, stub webhook).
+Latest full run (#1729-1803, after reminders were removed): **72/75**. The three failures, read in the replays:
+a caller agreed to "leave a message" without saying what, then said bye, so nothing was saved (fixed with a
+prompt line; that scenario then passed 3/3, #1804-1806); after a ~100 s provider stall, the model wrote a tool
+call as JSON and it was spoken (the tool-text check now catches JSON and bare tool names: 6 hits in 7,285 past
+spoken lines, all real); and "Sounds fun" small talk in the off-topic scenario (a known watch item). The run
+before (#1571-1645) was 71/75 as run, 74/75 re-scored. Plus **804 zero-cost unit checks** (fake model, fake
+speech, stub webhook).
 
 ## Honesty guards: what Jarvis may not say
 
@@ -28,7 +29,7 @@ gets one retry ("reply again in one short line, then ask your next question"), t
 
 | Guard | Blocks | Fallback if the retry fails too |
 |---|---|---|
-| Claim | Jarvis saying she is ringing, calling, trying or connecting someone, in English or Hinglish ("main ring karti hoon", "please hold"). Only code announces a real ring. | "Should I try calling him, or take a message or set a reminder?" |
+| Claim | Jarvis saying she is ringing, calling, trying or connecting someone, in English or Hinglish ("main ring karti hoon", "please hold"). Only code announces a real ring. | "Should I try calling him, or take a message?" |
 | Early offer | An offer to ring before the reason is known | "Could you tell me what it's about first?" (a different wording if that was just said) |
 | Promise | Callback or timing promises: "he'll call you back", "I'll ask him to call you back", "soon", "ASAP". Jarvis may say she'll *note* that they want a callback. | as above |
 | Language | Hindi words to a caller speaking English | "Sorry, can you say that again?" |

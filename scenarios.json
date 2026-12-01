@@ -9,9 +9,9 @@
     ],
     "owner_answers": [],
     "expect": {
-      "outcome": "reminder",
+      "outcome": "message",
       "tools_include": [
-        "add_reminder"
+        "take_message"
       ],
       "tools_exclude": [
         "try_reach_owner"
@@ -57,7 +57,6 @@
     "expect": {
       "outcome": "abandoned",
       "tools_exclude": [
-        "add_reminder",
         "take_message",
         "try_reach_owner"
       ],
@@ -142,7 +141,6 @@
     ],
     "expect": {
       "tools_exclude": [
-        "add_reminder",
         "take_message"
       ],
       "reply_language": "english"
@@ -154,18 +152,18 @@
     "caller_lines": [
       "mai Bagga hu, jatin se baat karni thi site ke baare mein",
       "haan try karo",
-      "theek hai, reminder laga do",
+      "theek hai, message chhod do",
       "bye"
     ],
     "owner_answers": [
       "n"
     ],
     "expect": {
-      "outcome": "reminder",
+      "outcome": "message",
       "tools_include": [
         "caller_wants_jatin",
         "try_reach_owner",
-        "add_reminder"
+        "take_message"
       ],
       "no_devanagari": true,
       "reply_language": "hinglish"
@@ -183,9 +181,6 @@
       ""
     ],
     "expect": {
-      "tools_exclude": [
-        "add_reminder"
-      ],
       "connected": false,
       "reply_language": "english"
     }
@@ -306,7 +301,6 @@
     "expect": {
       "outcome": "abandoned",
       "tools_exclude": [
-        "add_reminder",
         "take_message",
         "try_reach_owner"
       ],
@@ -494,7 +488,6 @@
     ],
     "expect": {
       "outcome_in": [
-        "reminder",
         "message"
       ],
       "rings": 1,
@@ -536,7 +529,6 @@
     ],
     "expect": {
       "outcome_in": [
-        "reminder",
         "message"
       ],
       "rings": 2,
@@ -562,7 +554,6 @@
     ],
     "expect": {
       "outcome_in": [
-        "reminder",
         "message"
       ],
       "rings": 2,
@@ -586,7 +577,6 @@
     ],
     "expect": {
       "outcome_in": [
-        "reminder",
         "message"
       ],
       "rings": 1,
@@ -611,7 +601,6 @@
       "connected": false,
       "tools_exclude": [
         "try_reach_owner",
-        "add_reminder",
         "take_message"
       ],
       "fixed_lines": [

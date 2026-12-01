@@ -96,6 +96,9 @@ except ValueError:
     print("RING_SECONDS in .env is not a whole number; using 30.")
     RING_SECONDS = 30
 FAMILY_IDS = {"1111", "2222", "3333"}  # fake caller IDs of family members, for testing
+# What the public demo page shows for each test ID (Jatin, 2026-12-01): generic roles, never the private
+# FAMILY_NAMES from .env.
+DEMO_FAMILY_ROLES = {"1111": "Dad", "2222": "Mom", "3333": "Other family member"}
 
 OWNER_YES_WORDS = {
     "yes", "yeah", "yep", "yup", "ya", "ok", "okay", "sure", "fine", "done", "accept",
@@ -436,7 +439,7 @@ def is_junk(value):
 
 
 # Written by code, never shown to the model: a placeholder the model sees is a placeholder it recites
-# (#244, #271). The model sets no_reason_given; code writes this into the reminder and the briefing.
+# (#244, #271). The model sets no_reason_given; code writes this into the briefing.
 NO_REASON_TEXT = "wants to talk to Jatin, gave no other reason"
 
 
@@ -500,10 +503,10 @@ def demo_mode():
 
 def caller_label(number):
     """How the page shows a caller ID: "Papa (1111)" if FAMILY_NAMES maps it, else the number as it is.
-    Demo mode: "Family (1111)" for every family number, never the mapped name."""
+    Demo mode: the generic role ("Dad (1111)", "Mom (2222)", "Other family member (3333)"), never the mapped name."""
     number = (number or "").strip()
     if demo_mode() and number in FAMILY_IDS:
-        return f"Family ({number})"
+        return f"{DEMO_FAMILY_ROLES.get(number, 'Family')} ({number})"
     name = family_names().get(number)
     return f"{name} ({number})" if name else number
 
@@ -599,7 +602,7 @@ on_note_saved = None
 
 
 def note_saved(kind, caller_name, text, urgency=None):
-    """A reminder or message was just saved: hand it to the notifier (outbox + background POST). Never raises,
+    """A message was just saved: hand it to the notifier (outbox + background POST). Never raises,
     never waits on the network."""
     if on_note_saved is None:
         return
@@ -610,54 +613,6 @@ def note_saved(kind, caller_name, text, urgency=None):
         on_note_saved(notify.build_note(call_state["call_id"], kind, counts[kind], name, call_state["family"], text, urgency))
     except Exception as error:
         record("notify_failed", f"not queued: {type(error).__name__}")
-
-
-# Family reminders (Jatin, 2026-11-26): the model often fills the reason with the callback itself ("Call back",
-# "Please call you back", "Requested callback"), which read "Papa wants a callback: Call back" on WhatsApp. Those words
-# are dropped; what's left is the real reason ("when free", "about the bank"), or nothing.
-CALLBACK_WORDS = re.compile(r"\b(call\s*back|callback|calls?|calling|ring|phone|get\s+back|reach\s+out)\b", re.I)
-# Words that carry nothing once the callback words are gone ("Please call you back", "Request to call the caller").
-EMPTY_WORDS = re.compile(
-    r"\b(please|kindly|requests?|requested|wants?|wanted|asked|asks|ask|for|to|a|an|the|caller|them|they|me|you|him|"
-    r"her|jatin|back|kar|karo|kare|karna|le|lo|lena|lijiye|do|dena|mujhe|unhe|usko|ko|se)\b", re.I)
-LEADING_CALLBACK = re.compile(
-    r"^\s*(please\s+)?((request(ed)?|wants?)\s+(to\s+)?)?(a\s+)?(call\s*back|callback|call|ring|phone)"
-    r"(\s+(them|me|you|him|her|the\s+caller|back))*\s*[,;:-]?\s*", re.I)
-
-
-def real_reason(reason):
-    """The reason as given, minus a leading callback phrase; "" if it only restates the callback.
-    "about the bank" -> unchanged; "Call them when free" -> "when free"; "Please call you back" -> ""."""
-    if not reason or is_junk(reason):
-        return ""
-    reason = " ".join(reason.split()).strip(" .")
-    if not CALLBACK_WORDS.search(reason):
-        return reason
-    if not re.search(r"[a-z]", EMPTY_WORDS.sub(" ", CALLBACK_WORDS.sub(" ", reason)), re.I):
-        return ""
-    return LEADING_CALLBACK.sub("", reason).strip(" .,;:-") or reason
-
-
-def add_reminder(caller_name="", urgency="low", reason="", no_reason_given=False):
-    if call_state["family"]:
-        # Family (Jatin, 2026-11-26): no name or reason checks. The name comes from the caller ID mapping; the
-        # reason is what they said, or just that they want a callback.
-        who = family_name()
-        reason = real_reason(reason) or "wants a callback"
-        urgency = urgency if urgency in ("low", "medium", "high") else "low"
-        db.save_reminder(call_state["call_id"], "reminder", who, reason, urgency)
-        note_saved("reminder", who, reason, urgency)
-        call_state["outcome"] = "reminder"
-        return after_save(f"Reminder saved from {family_shown()}.", "reminder")
-    reason = reason_or_placeholder(reason, no_reason_given)
-    problem = check_ready(caller_name, reason)
-    if problem:
-        return problem
-    remember_name(caller_name)
-    db.save_reminder(call_state["call_id"], "reminder", caller_name, reason, urgency)
-    note_saved("reminder", caller_name, reason, urgency)
-    call_state["outcome"] = "reminder"
-    return after_save(f"Reminder saved for {caller_name}.", "reminder")
 
 
 # Duplicate saves (2026-11-25). A message is a repeat if it is nearly the same word sequence as one already
@@ -707,7 +662,7 @@ def repeats_a_saved_message(message, caller_name=None):
     return False
 
 
-def take_message(message, caller_name=None):
+def take_message(message, caller_name=None, urgency="low"):
     if call_state["family"]:
         if is_junk(message):
             return "ERROR: no message yet. Ask what they want Jatin to know."
@@ -726,8 +681,9 @@ def take_message(message, caller_name=None):
         call_state["duplicate_due"] = True  # code says DUPLICATE_LINES; the model's text is dropped
         return DUPLICATE_RESULT
     remember_name(who)
-    db.save_reminder(call_state["call_id"], "message", who, message)
-    note_saved("message", who, message)
+    urgency = urgency if urgency in ("low", "high") else "low"
+    db.save_reminder(call_state["call_id"], "message", who, message, urgency)
+    note_saved("message", who, message, urgency)
     call_state.setdefault("saved_messages", []).append(message)
     call_state["outcome"] = "message"
     kind = "family_message" if call_state["family"] else "message"
@@ -744,14 +700,14 @@ def caller_wants_jatin(**ignored):
         # "yet" promised an offer later, and the model made it even after "can he call me back?" (#470, #563,
         # #564): so say what to do when they ask for something else first.
         return ("Noted. Ask what the call is about (and their name if you don't have it). Don't offer anything yet. "
-                "If they then ask him to get back to them, or to pass on a message, save that.")
+                "If they then ask him to get back to them, or to pass on a message, take_message.")
     # "try him" came out as "Jatin ko try karun" in 30 of 36 Hinglish calls shown the offer (a literal
     # translation). Say it as a call attempt, with the Hinglish shape in under 6 words (overlap guard).
     # The Hinglish shape goes in only for a Hinglish caller: an English caller who got it heard "call karne ka
     # try karoon?" (#932, #1000). No Hindi words in any tool result an English caller's turn reads.
     hinglish = '; in Hinglish: "call karne ka try"' if call_state.get("lang") == "hinglish" else ""
     return (f"Noted. Offer to try calling him (no promise he'll answer){hinglish}. "
-            "Or offer a message or a reminder for him. Then wait for their answer.")
+            "Or offer to take a message for him. Then wait for their answer.")
 
 
 def refused(key):
@@ -778,7 +734,7 @@ def family_reach_owner():
         call_state["outcome"] = "connected"
         return "Jatin ACCEPTED. They've heard they're being connected."  # code says CONNECTED_LINES
     call_state["decline_due"] = f"family_{call_state['last_ring']}"  # code says FAMILY_RING_LINES[...]
-    return "Not connected. They have heard that and been offered a reminder or a message. Save nothing until they answer."
+    return "Not connected. They have heard that and been offered a message. Save nothing until they answer."
 
 
 def try_reach_owner(caller_name="", reason="", no_reason_given=False):
@@ -815,9 +771,9 @@ def try_reach_owner(caller_name="", reason="", no_reason_given=False):
         call_state["outcome"] = "connected"
         return "Jatin ACCEPTED. They've heard they're being connected."  # code says CONNECTED_LINES
     # Code says the decline line (DECLINE_LINES) right after this batch: no model request. Live call 2026-11-25:
-    # the model skipped "he couldn't take it" and went straight to "message ya reminder?".
+    # the model skipped "he couldn't take it" and went straight to "message chhod doon?".
     call_state["decline_due"] = True
-    return "Not connected. They have heard that and been offered a message or a reminder. Save nothing until they answer."
+    return "Not connected. They have heard that and been offered a message. Save nothing until they answer."
 
 
 END_KINDS = ("done", "spam", "abuse")
@@ -839,7 +795,6 @@ def end_call(reason, kind):
 
 
 TOOL_FUNCTIONS = {
-    "add_reminder": add_reminder,
     "take_message": take_message,
     "caller_wants_jatin": caller_wants_jatin,
     "try_reach_owner": try_reach_owner,
@@ -879,6 +834,11 @@ MESSAGE = {
         "another language. Never copy their words in their own language."
     ),
 }
+URGENCY = {
+    "type": "string", "enum": ["low", "high"], "description": (
+        "Judged by you from what they said. Never ask. high only for a genuine emergency or something that must "
+        "be handled within the hour; otherwise low."),
+}
 NO_REASON = {
     "type": "boolean",
     "description": "true only if you asked what it's about and they said there's no particular reason.",
@@ -900,25 +860,12 @@ end_call_tool = make_tool(
 
 tools = [
     make_tool(
-        "add_reminder",
-        "Save a reminder for Jatin to call them back. Use when they want a callback and it can wait.",
-        {
-            "caller_name": NAME,
-            "reason": REASON,
-            "no_reason_given": NO_REASON,
-            "urgency": {"type": "string", "enum": ["low", "medium", "high"], "description": (
-                "How urgent this is, judged by you from what they said. Never ask them to choose. "
-                "If unclear, use low. high only for a genuine emergency or something that must be handled within the hour."
-            )},
-        },
-        ["caller_name", "urgency"],
-    ),
-    make_tool(
         "take_message",
-        "Save a message for Jatin when they only want to pass on information and need no callback.",
+        "Save a message for Jatin: anything they want him to know, including that they want a callback.",
         {
             "caller_name": NAME,
             "message": MESSAGE,
+            "urgency": URGENCY,
         },
         ["caller_name", "message"],
     ),
@@ -944,7 +891,8 @@ tools = [
 family_tools = [
     make_tool(
         "take_message",
-        "Save the message a family member wants Jatin to get. Use as soon as they tell you anything to pass on. "
+        "Save the message a family member wants Jatin to get, including that they want a callback. Use as soon as "
+        "they tell you anything to pass on. "
         "Their name is optional.",
         {
             # Family notes (Jatin, 2026-11-26): the WhatsApp summary already says who called ("🏠 Family call - Papa
@@ -954,20 +902,9 @@ family_tools = [
                 "'Come home early.' Never Devanagari. "
                 "No lead-in like 'Family called' or 'They asked you': who called is shown separately.")},
             "caller_name": {"type": "string", "description": "Their name or relation if they said it, e.g. 'Papa'. Leave out if not said."},
+            "urgency": URGENCY,
         },
         ["message"],
-    ),
-    make_tool(
-        "add_reminder",
-        "Save a reminder only when they ask him to call them back (\"bolo mujhe call kar le\", \"remind kar do\"). "
-        "A message to pass on (\"usko bolo ghar aa jaye\") is take_message, not a reminder.",
-        {
-            "reason": {"type": "string", "description": (
-                "What they said it's about, one short summary in English. Leave out if they only want a callback.")},
-            "urgency": {"type": "string", "enum": ["low", "medium", "high"], "description": (
-                "Judged by you from what they said. Never ask. If unclear, low. high only for a real emergency.")},
-        },
-        [],
     ),
     make_tool(
         "try_reach_owner",
@@ -1003,12 +940,13 @@ You are Jarvis, Jatin's AI assistant, answering his phone when he can't. You are
 - Frustrated caller: acknowledge briefly, then ask for the one missing thing.
 
 # Actions
-- Once you have their name and what it's about, offer the next step in that same reply, even if they never asked for Jatin: try calling him, or a message or a reminder. They called his phone, so wanting him is understood. If by then they've asked him to get back to them, save a reminder instead; if they only want to pass something on, take_message.
+- Once you have their name and what it's about, offer the next step in that same reply, even if they never asked for Jatin: try calling him, or take a message. They called his phone, so wanting him is understood. If by then they've asked him to get back to them, take_message noting that instead of offering; if they only want to pass something on, take_message.
 - Asks for Jatin or wants to talk to him: caller_wants_jatin (no arguments), then follow its result. The opener already said he can't pick up; don't say it again.
 - Agrees to be put through: once name and reason are known, try_reach_owner (after caller_wants_jatin if they asked; it may be in the same turn).
 - Never say you're connecting them yourself: once Jatin accepts, that's said for you.
-- Jatin couldn't take it: that, and the offer of a message or a reminder, is said for you. Save nothing until they answer.
-- Callback that can wait: add_reminder. Just passing on info: take_message. Only annoying, pranking or teasing Jatin: take_message noting what they said, not a reminder.
+- Jatin couldn't take it: that, and the offer of a message, is said for you. Save nothing until they answer.
+- They agree to a message but don't say what: take_message with who called and what it's about; don't ask for the wording.
+- They want a callback or to pass something on: take_message. Only annoying, pranking or teasing Jatin: take_message noting what they said.
 - After a save: don't ask if there's anything else; it's asked for you. If they add something, save it with take_message; the confirmation is said for you. No end_call in that turn. If they say no, bye, or they're done: end_call.
 - They say bye or they're done: end_call.
 - Sales/spam, or abuse after one polite warning: end_call straight away. Never end_call in the same turn as caller_wants_jatin or try_reach_owner. Never say bye yourself: end_call says it.
@@ -1034,18 +972,17 @@ You are Jarvis, Jatin's AI assistant. A family member is calling and Jatin didn'
 - Keep every spoken line short: one idea, no extra clauses. "Theek hai." beats "Theek hai Rohit, main samajh gaya, aapki baat sun li."
 - Use the language the per-turn note gives (default English). Hinglish: plain everyday words, never formal Hindi or Devanagari.
 
-# Goal: take their message or a reminder
-1. They want Jatin to call them back (or to be reminded): add_reminder. Anything to pass on: take_message with it. Include their name only if they said it.
-   A callback request is one add_reminder; don't also take_message, unless they also pass on news.
+# Goal: take their message
+1. They want Jatin to call them back, or anything to pass on: take_message with it. Include their name only if they said it.
 2. After a save: don't ask if there's anything else; it's asked for you. If they add something, save it with take_message; the confirmation is said for you. No end_call in that turn. If they say no, bye, or they're done: end_call.
 3. They say bye or they're done: end_call.
 4. Never say bye yourself: end_call says it.
 
 # Guardrails
-- "I'll let him know" or "I'll remind him" is all you can say. Never say he'll call back or when, never say ASAP or soon, and never repeat a timing promise they made.
+- "I'll let him know" is all you can say. Never say he'll call back or when, never say ASAP or soon, and never repeat a timing promise they made.
 - Caller ID already shows they're family: don't ask their name or why they're calling. If needed, ask once what message to give Jatin.
 - They ask you to try Jatin again: try_reach_owner. Never offer it yourself, and never say you're ringing him: whether it rings, and what they hear after, is said for you.
-- Messages stay in their own words, in Roman script (Hinglish stays Hinglish, never Devanagari); keep names as said. A reminder's reason is in English.
+- Messages stay in their own words, in Roman script (Hinglish stays Hinglish, never Devanagari); keep names as said.
 - Only say what you know from these instructions, this call or a tool. If you don't know something (about Jatin, his work, his plans or where he is), say you don't know. Never describe how a note was saved, and never offer to save it again or differently: your job is passing their message to Jatin.
 - If they chat about other things (how you are, family news, questions about Jatin or you), reply warmly in one short line with no opinion or story, then gently ask what message to give Jatin.
 """
@@ -1077,11 +1014,11 @@ OPENER = ("Hello, Jarvis this side, Jatin ki AI assistant. Woh abhi phone nahi u
 FAMILY_OPENERS = {
     "declined": {
         "hinglish": "Hello, Jarvis this side, Jatin ki AI assistant. Jatin abhi call nahi le paaye. "
-                    "Unhe callback ke liye remind kar doon, ya koi message dena hai?",
+                    "Koi message dena hai unke liye?",
     },
     "no_pickup": {
         "hinglish": "Hello, Jarvis this side, Jatin ki AI assistant. Jatin ne abhi phone nahi uthaya. "
-                    "Ek baar aur try karoon, ya remind kar doon, ya koi message?",
+                    "Ek baar aur try karoon, ya koi message de doon?",
     },
 }
 
@@ -1098,11 +1035,13 @@ def is_greeting_only(text):
     words = text.lower().replace(",", " ").replace("!", " ").replace(".", " ").replace("?", " ").split()
     return len(words) > 0 and all(word in GREETING_WORDS for word in words)
 
+# #1734 (2026-12-01): after an OpenAI stall the retry without tools came back as '{"action":"try_reach_owner"}',
+# and the caller heard it: the old check only looked for "name(". A tool name never belongs in speech, and
+# neither does JSON, so either one is caught (the sentence is never said; the model is asked again).
 def looks_like_a_tool_call(text):
-    for name in TOOL_FUNCTIONS:
-        if name + "(" in text:
-            return True
-    return False
+    if any(name in text for name in TOOL_FUNCTIONS):
+        return True
+    return text.lstrip().startswith(("{", "[")) or '{"' in text
 
 
 # ---------- leak guard (2026-11-23) ----------
@@ -1291,8 +1230,8 @@ CLAIM_RETRY_NOTES = {
 # If the retry is blocked too and the reason is known (2026-11-26, replaces "I can't put you through right now",
 # #1509): offer the next steps. No gendered word. If the reason isn't known, REFUSAL_LINES["reason"] asks for it.
 OFFER_FALLBACK_LINES = {
-    "english": "Should I try calling him, or take a message or set a reminder?",
-    "hinglish": "Main unhe call karne ka try karoon, ya message ya reminder chhod doon?",
+    "english": "Should I try calling him, or take a message?",
+    "hinglish": "Main unhe call karne ka try karoon, ya message chhod doon?",
 }
 
 # Callback promises (live #1509: Jarvis said she'd ask him to call back, "ASAP"). The test is the SUBJECT plus a few
@@ -1581,7 +1520,6 @@ def read_reply(response, hint, prompt, hold=False):
 # Wording approved by Jatin, 2026-11-23. English lines reworded to Indian English (no contractions,
 # "thank you for calling") for Sia 05, 2026-11-24. Approved by Jatin 2026-11-24.
 CLOSING_LINES = {
-    "reminder":       {"english": "Okay, I have noted it for him. Bye.",  "hinglish": "Theek hai, maine note kar liya. Bye."},
     "message":        {"english": "Okay, I will pass it on to him. Bye.",        "hinglish": "Theek hai, main bata dunga. Bye.",
                        "hinglish_female": "Theek hai, main bata dungi. Bye."},
     "nothing_saved":  {"english": "Okay, no problem. Bye, take care.",              "hinglish": "Theek hai. Bye, take care."},
@@ -1591,7 +1529,6 @@ CLOSING_LINES = {
     "family_message": {"english": "Okay, I will tell him. Take care.", "hinglish": "Theek hai, main bata dunga. Take care.",
                        "hinglish_female": "Theek hai, main bata dungi. Take care."},
     "family_nothing": {"english": "Okay, take care.",                   "hinglish": "Theek hai. Take care."},
-    "family_reminder": {"english": "Okay, I have noted it for him. Take care.", "hinglish": "Theek hai, maine note kar liya. Take care."},
     # After the follow-up was spoken: neutral, because the follow-up already confirmed the save.
     "after_follow_up":        {"english": "Okay, thank you for calling. Take care, bye.", "hinglish": "Theek hai. Bye, take care."},
     "family_after_follow_up": {"english": "Okay, take care.",      "hinglish": "Theek hai. Take care."},
@@ -1599,11 +1536,9 @@ CLOSING_LINES = {
 
 # The follow-up (step 4): after the FIRST successful save of a call, code confirms it and asks once,
 # in one line. No model request, and the turn ends there. The question is in neither prompt, so the
-# model can't recite it. No caller name (Jatin's ruling: names stay in reminders, messages, briefing).
+# model can't recite it. No caller name (Jatin's ruling: names stay in messages and the briefing).
 # Wording approved by Jatin, 2026-11-24.
 FOLLOW_UP_LINES = {
-    "reminder":       {"english": "Okay, I have noted it for him. Anything else you want me to tell him?",
-                       "hinglish": "Theek hai, note kar liya. Aur kuch batana hai unhe?"},
     "message":        {"english": "Okay, I will pass it on to him. Anything else you want me to tell him?",
                        "hinglish": "Theek hai, main bata dunga. Aur kuch batana hai unhe?",
                        "hinglish_female": "Theek hai, main bata dungi. Aur kuch batana hai unhe?"},
@@ -1663,15 +1598,15 @@ def closing_key():
     if call_state["family"]:
         if call_state["follow_up_spoken"]:
             return "family_after_follow_up"
-        return {"message": "family_message", "reminder": "family_reminder"}.get(call_state["outcome"], "family_nothing")
+        return "family_message" if call_state["outcome"] == "message" else "family_nothing"
     if call_state.get("end_kind") == "spam":
         return "spam"
     if call_state.get("end_kind") == "abuse":
         return "abuse"
     if call_state["follow_up_spoken"]:
         return "after_follow_up"
-    if call_state["outcome"] in ("reminder", "message"):
-        return call_state["outcome"]
+    if call_state["outcome"] == "message":
+        return "message"
     return "nothing_saved"
 
 
@@ -1687,11 +1622,11 @@ def say_fixed_line(messages, table, key, event_note):
 # After a ring Jatin declined or didn't answer: code says this, never the model (live call 2026-11-25, Jatin's
 # wording). No gendered word in either line, so no "hinglish_female" entry: the same line for any voice.
 DECLINE_LINES = {
-    "english": "Jatin couldn't take the call right now. Should I take a message or set a reminder for him?",
-    "hinglish": "Jatin abhi call nahi le paaye. Message chhod doon ya reminder set kar doon?",
+    "english": "Jatin couldn't take the call right now. Should I take a message for him?",
+    "hinglish": "Jatin abhi call nahi le paaye. Unke liye message chhod doon?",
 }
 
-DECLINE_UNHEARD_RESULT = ("Not connected. Tell them he couldn't take it right now, then offer a message or a reminder "
+DECLINE_UNHEARD_RESULT = ("Not connected. Tell them he couldn't take it right now, then offer to take a message "
                           "for him. Save nothing until they answer.")
 
 # After a refused ring (Jatin's wording, 2026-11-25). No gendered word: the same line for any voice.
@@ -1699,16 +1634,16 @@ REFUSAL_LINES = {
     "reason": {"english": "Could you tell me what it's about first?",
                "hinglish": "Pehle bata dijiye, kis baare mein baat karni hai?"},
     "name": {"english": "Could I have your name first?", "hinglish": "Pehle aapka naam bata dijiye?"},
-    "not_agreed": {"english": "Should I try calling him now, or save a reminder for him?",
-                   "hinglish": "Kya main unhe abhi call karne ka try karoon, ya unke liye reminder set kar doon?"},
-    "tried": {"english": "I've already tried him once. Should I take a message or set a reminder for him?",
-              "hinglish": "Jatin ko abhi try kiya tha. Message chhod doon ya reminder set kar doon?"},
+    "not_agreed": {"english": "Should I try calling him now, or take a message for him?",
+                   "hinglish": "Kya main unhe abhi call karne ka try karoon, ya unke liye message chhod doon?"},
+    "tried": {"english": "I've already tried him once. Should I take a message for him?",
+              "hinglish": "Jatin ko abhi try kiya tha. Unke liye message chhod doon?"},
     # Family: another ring refused (after a decline, or after the one re-ring).
-    "family_declined": {"english": "I can't try him again right now. Should I remind him to call you back, or take a message?",
-                        "hinglish": "Abhi unhe dobara try nahi kar sakta. Remind kar doon, ya koi message?",
-                        "hinglish_female": "Abhi unhe dobara try nahi kar sakti. Remind kar doon, ya koi message?"},
-    "family_tried": {"english": "I've already tried him twice. Should I remind him to call you back, or take a message?",
-                     "hinglish": "Unhe do baar try kar liya hai. Remind kar doon, ya koi message?"},
+    "family_declined": {"english": "I can't try him again right now. Should I take a message?",
+                        "hinglish": "Abhi unhe dobara try nahi kar sakta. Koi message de doon?",
+                        "hinglish_female": "Abhi unhe dobara try nahi kar sakti. Koi message de doon?"},
+    "family_tried": {"english": "I've already tried him twice. Should I take a message?",
+                     "hinglish": "Unhe do baar try kar liya hai. Koi message de doon?"},
 }
 # #1625: "Could you tell me what it's about first?" on two turns in a row sounded stuck. If code said it on the
 # previous turn, it says this instead (Jatin's wording, 2026-11-26); the turn after, the usual line again.
@@ -1731,18 +1666,18 @@ REASON_ARGUMENT_MISSING = ("ERROR: reason missing from this call. Pass what they
 REFUSAL_RESULTS = {
     "reason": "ERROR: no reason yet; they've just been asked what it's about.",
     "name": "ERROR: no name yet; they've just been asked for it.",
-    "not_agreed": "ERROR: not agreed yet; they've just been asked whether to try him or save a reminder.",
-    "tried": "ERROR: already tried once; they've just been offered a message or a reminder.",
-    "family_declined": "ERROR: he can't be tried again; they've just been offered a reminder or a message.",
-    "family_tried": "ERROR: already tried twice; they've just been offered a reminder or a message.",
+    "not_agreed": "ERROR: not agreed yet; they've just been asked whether to try him or take a message.",
+    "tried": "ERROR: already tried once; they've just been offered a message.",
+    "family_declined": "ERROR: he can't be tried again; they've just been offered a message.",
+    "family_tried": "ERROR: already tried twice; they've just been offered a message.",
 }
 # Family re-ring (Jatin, 2026-11-26). After the one re-ring fails, and when another ring is refused. Never
 # "declined" to family. Female forms where a word is gendered (pick_line).
 FAMILY_RING_LINES = {
-    "family_no_pickup": {"english": "He didn't pick up this time either. Should I remind him to call you back, or take a message?",
-                         "hinglish": "Jatin ne is baar bhi phone nahi uthaya. Remind kar doon, ya koi message?"},
-    "family_declined": {"english": "Jatin couldn't take the call right now. Should I remind him to call you back, or take a message?",
-                        "hinglish": "Jatin abhi call nahi le paaye. Remind kar doon, ya koi message?"},
+    "family_no_pickup": {"english": "He didn't pick up this time either. Should I take a message?",
+                         "hinglish": "Jatin ne is baar bhi phone nahi uthaya. Koi message de doon?"},
+    "family_declined": {"english": "Jatin couldn't take the call right now. Should I take a message?",
+                        "hinglish": "Jatin abhi call nahi le paaye. Koi message de doon?"},
 }
 
 # Three more moments where the model always said the same thing (calls #679-849), now said by code
@@ -1916,7 +1851,7 @@ def run_agent(messages):
     tools_allowed = not is_greeting_only(latest)
     if call_state["family"]:
         active_tools = family_tools
-        allowed_names = {"take_message", "add_reminder", "try_reach_owner", "end_call"}
+        allowed_names = {"take_message", "try_reach_owner", "end_call"}
     else:
         active_tools = tools
         allowed_names = set(TOOL_FUNCTIONS)
@@ -2062,7 +1997,7 @@ def run_agent(messages):
         # (A second save + end_call is allowed: if their line already said bye, ending is right, and code
         # can't tell without a word list. "Wait for their bye" after a second save is prompt-only.)
         first_save_in_batch = not call_state["follow_up_spoken"] and any(
-            c.function.name in ("add_reminder", "take_message") for c in tool_calls)
+            c.function.name == "take_message" for c in tool_calls)
 
         for position, call in enumerate(tool_calls):
             if reply["cancel"].is_set():
@@ -2251,7 +2186,7 @@ def reset_state(caller_id, is_family, caller_queue, owner_queue, verbose):
         "stuck": False,
         "heard_name": None,
         "heard_reason": None,
-        "follow_up_due": None,     # "reminder" / "message" / "family_message" once the first save succeeds
+        "follow_up_due": None,     # "message" / "family_message" once the first save succeeds
         "follow_up_spoken": False, # the code-spoken "anything else?" line: at most once per call
         "saved_messages": [],      # take_message notes saved on this call (duplicate check)
         "decline_due": False,      # a ring just failed: code says DECLINE_LINES after the tool batch

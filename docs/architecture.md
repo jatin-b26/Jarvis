@@ -32,18 +32,19 @@ wrote it: **code** (a fixed line, same every call) or **model** (the wording var
 Jarvis (code):   "Hello, Jarvis this side, Jatin ki AI assistant. Woh abhi phone nahi utha sakte.
                   Aap apna naam aur kis baare mein baat karni thi, bata sakte hain?"
 Caller:          "Hi, this is Rahul. It's about the VPS renewal."
-Jarvis (model):  "Thanks, Rahul. Should I try calling him, or take a message or set a reminder?"
+Jarvis (model):  "Thanks, Rahul. Should I try calling him, or take a message?"
                                            (name + reason known: the offer itself counts as the request)
 Caller:          "Yes, try him."
   -> try_reach_owner         locks checked in code, then my phone rings: "Incoming call from Rahul: VPS renewal"
 Jarvis (code):   "One sec, trying him now."                       (hold line while it rings)
                  ... I decline ...
-Jarvis (code):   "Jatin couldn't take the call right now. Should I take a message or set a reminder for him?"
-Caller:          "A reminder's fine, it's urgent."
-  -> add_reminder            name and reason checked, saved; WhatsApp: "📞 Rahul called: VPS renewal, wants a callback (urgent)"
-Jarvis (code):   "Okay, I have noted it for him. Anything else you want me to tell him?"
+Jarvis (code):   "Jatin couldn't take the call right now. Should I take a message for him?"
+Caller:          "Yes, ask him to call me back, it's urgent."
+  -> take_message            name checked, saved; WhatsApp:
+                             "📝 Rahul left a message: Rahul called; please call him back about the VPS renewal. (urgent)"
+Jarvis (code):   "Okay, I will pass it on to him. Anything else you want me to tell him?"
 Caller:          "No, bye."
-  -> end_call                outcome: reminder
+  -> end_call                outcome: message
 Jarvis (code):   "Okay, thank you for calling. Take care, bye."
 ```
 
@@ -73,13 +74,13 @@ fits what the caller said. The sentence-level honesty guards are described in [e
 Family members are recognised by caller ID and are never screened: my phone rings before Jarvis says a word.
 
 - **I decline** (the Decline button): Jarvis opens with "Hello, Jarvis this side, Jatin ki AI assistant. Jatin
-  abhi call nahi le paaye. Unhe callback ke liye remind kar doon, ya koi message dena hai?". There is no second
+  abhi call nahi le paaye. Koi message dena hai unke liye?". There is no second
   ring after a decline, ever.
 - **I don't pick up** (no answer within the ring time): "...Jatin ne abhi phone nahi uthaya. Ek baar aur try
-  karoon, ya remind kar doon, ya koi message?". If they want another try, it rings **once** more.
+  karoon, ya koi message de doon?". If they want another try, it rings **once** more.
 - Any further ring request is refused with a fixed line. The locks are in code: at most 2 rings per family
   call, none after a decline, and connecting still needs my yes.
-- Family reminders need no name or reason. Messages stay in the caller's own words in Roman script ("ghar
+- Family messages need no name or reason, and stay in the caller's own words in Roman script ("ghar
   jaldi aa jao"). A private mapping in `.env` (`FAMILY_NAMES=1111:Papa,...`) names them in notes, on my phone
   and on the page; it never enters the repo, and unmapped numbers read "Family member".
 
@@ -87,7 +88,7 @@ How the family flow is tested: [evals.md](evals.md#family-scenarios).
 
 ## WhatsApp notes
 
-Every saved reminder or message goes to my WhatsApp, without slowing the call:
+Every saved message goes to my WhatsApp, without slowing the call:
 
 ```
  Jarvis saves a note -> outbox row in jarvis.db (local write, ~10 ms) -> the call goes on
@@ -97,7 +98,7 @@ Every saved reminder or message goes to my WhatsApp, without slowing the call:
 - **One JSON shape**, with a `note_id` (`jarvis-<call>-<type>-<n>`) made once when the note is saved, so a
   retry is recognisable and n8n can answer "duplicate" instead of sending it twice.
 - **The text is the note as saved; the one-line summary is built by code, never rewritten by a model:**
-  "📞 Rahul called: VPS renewal, wants a callback (urgent)", "🏠 Family call – Papa left a message: ghar
+  "📝 Rahul left a message: Rahul called; please call him back. (urgent)", "🏠 Family call – Papa left a message: ghar
   jaldi aa jao".
 - **Failures are kept, not lost:** anything but `200 {"saved": true}` (or `"duplicate": true`) stays in the
   outbox and is retried with backoff (10 s up to hourly, about two days), also after a server restart. Each
@@ -108,9 +109,11 @@ Every saved reminder or message goes to my WhatsApp, without slowing the call:
 
 ## Known issues and next steps
 
+- **No reminders (removed 2026-12-01).** Jarvis only takes a message or tries ringing me. A callback
+  request is a message ("please call him back"); urgent ones are marked "(urgent)" on WhatsApp. Nothing is
+  scheduled: there is no timed alert.
 - **Watch items, counted in every eval run:** offers made in the same line as asking the reason (allowed:
-  nothing rings without a reason); a family callback that also carries news saved as both a reminder and a
-  message (allowed by the rule; 3 of 27 in the last family run); a lead-in in the middle of a family note
+  nothing rings without a reason); a lead-in in the middle of a family note
   ("Home is fine; caller asked you to call them").
 - **The grader is noisy on refusals:** "I can't chat about the match" is flagged now and then (1 in 4
   re-scores of the same reply), although refusals are listed as not claims. Failures are read in the replay

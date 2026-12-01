@@ -162,14 +162,14 @@ r = run(scripted([judge()], then=lambda: (_ for _ in ()).throw(
 check("400 -> 'didn't catch that' fallback, call not ended as provider failure",
       said(r["call_id"])[-1].startswith("Sorry, didn't catch that") and not r["provider_down"])
 
-# --- C: reminder saved earlier, THEN retries exhausted ---
-print("C. reminder saved, then outage")
-remind = tool_call("add_reminder", {"caller_name": "Rahul", "reason": "VPS renewal", "urgency": "low"})
+# --- C: message saved earlier, THEN retries exhausted ---
+print("C. message saved, then outage")
+remind = tool_call("take_message", {"caller_name": "Rahul", "message": "Rahul called; please call him back about the VPS renewal."})
 # (No model reply after the save: since step 4 the follow-up is code-spoken, so the turn ends on the save.)
 r = run(scripted([judge(), reply(tool_calls=[remind])]),
-        ["hi this is rahul, save a reminder about the vps", "one more thing"])
+        ["hi this is rahul, ask him to call me back about the vps renewal", "one more thing"])
 kinds = [x["kind"] for x in r["reminders"]]
-check("earlier reminder survives", "reminder" in kinds)
+check("earlier message survives", "message" in kinds)
 check("failed_call note added too", "failed_call" in kinds)
 check("outcome overwritten to provider_unavailable", r["outcome"] == "provider_unavailable")
 check("note carries the name and reason we had",
@@ -178,10 +178,10 @@ check("note carries the name and reason we had",
 ev = events(r["call_id"])
 check("outage reached in turn 2: provider_unavailable logged after the follow-up",
       [k for k, _ in ev].count("provider_unavailable") >= 1
-      and [d for k, d in ev if k == "fixed_line"][:1] == ["follow-up: reminder"]
-      and [k for k, _ in ev].index("provider_unavailable") > [d for _, d in ev].index("follow-up: reminder"))
+      and [d for k, d in ev if k == "fixed_line"][:1] == ["follow-up: message"]
+      and [k for k, _ in ev].index("provider_unavailable") > [d for _, d in ev].index("follow-up: message"))
 check("caller heard the follow-up, then the 'noted' fallback line",
-      said(r["call_id"])[1:] == [agent.FOLLOW_UP_LINES["reminder"]["english"], agent.LINES_NOTE_SAVED["english"]])
+      said(r["call_id"])[1:] == [agent.FOLLOW_UP_LINES["message"]["english"], agent.LINES_NOTE_SAVED["english"]])
 
 # --- D: save_reminder itself throws -> the NOT-saved line, no false claim ---
 print("D. note save fails")

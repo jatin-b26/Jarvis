@@ -79,6 +79,6 @@ if left:  # phase 3: notes for this call not delivered to WhatsApp yet (or given
     for row in left:
         print(f"  {row['note_id']}: {row['status']}, {row['attempts']} attempt(s), last error: {row['last_error']}")
 
-print("\nOpen reminders:")
+print("\nOpen notes:")
 for row in db.open_reminders():
     print(f"  #{row['id']} [{row['kind']}] {row['caller_name']}: {row['content']}")

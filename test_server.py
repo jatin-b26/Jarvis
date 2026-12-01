@@ -264,8 +264,8 @@ print("prompt rules from the live test")
 for name, prompt in (("SYSTEM", agent.SYSTEM_PROMPT), ("FAMILY", agent.FAMILY_PROMPT)):
     check(f"{name}: one general honesty rule (old line folded in)",
           "Only say what you know from these instructions, this call or a tool." in prompt and "don't explain, don't guess" not in prompt)
-    check(f"{name}: callback steer removed from the offer rule" if name == "SYSTEM" else f"{name}: (no offer rule)",
-          "save a reminder instead;" in prompt if name == "SYSTEM" else True)
+    check(f"{name}: a callback asked before the offer is a message, not an offer" if name == "SYSTEM" else f"{name}: (no offer rule)",
+          "take_message noting that instead of offering;" in prompt if name == "SYSTEM" else True)
     check(f"{name}: off-topic rule: one kind line, no opinion or story (persona, 2026-11-25)",
           "no opinion or story" in prompt and "line at most" not in prompt)
     check(f"{name}: second-save confirmation is said by code; no 'and wait' left",
@@ -573,8 +573,10 @@ check("'sales' in the reason but kind=done -> no spam line (keyword match gone)"
 check("end_call schema requires kind with the three values",
       [t for t in agent.tools if t["function"]["name"] == "end_call"][0]["function"]["parameters"]["required"] == ["reason", "kind"]
       and list(agent.END_KINDS) == ["done", "spam", "abuse"])
-r, _, _ = end_turn("caller said bye", setup=lambda: agent.call_state.update(outcome="reminder"))
-check("reminder saved -> reminder line", r["reply"] == agent.CLOSING_LINES["reminder"]["english"])
+r, _, _ = end_turn("caller said bye", setup=lambda: agent.call_state.update(outcome="message"))
+check("message saved -> message line", r["reply"] == agent.CLOSING_LINES["message"]["english"])
+check("reminder lines are gone (2026-12-01)", "reminder" not in agent.CLOSING_LINES and "reminder" not in agent.FOLLOW_UP_LINES
+      and "family_reminder" not in agent.CLOSING_LINES)
 r, _, _ = end_turn("caller said bye", setup=lambda: agent.call_state.update(outcome="message", speech_lang="hinglish"))
 check("Hinglish call, judge reads final 'bye' as English -> still the Hinglish line (locked voice, #242)",
       r["reply"] == agent.pick_line(agent.CLOSING_LINES["message"], "hinglish"))
@@ -650,22 +652,23 @@ def said_and_fixed(call_id):
     return ([r["detail"] for r in rows if r["kind"] == "jarvis_said"],
             [r["detail"] for r in rows if r["kind"] == "fixed_line"])
 
-REM = lambda: tool("add_reminder", caller_name="Rahul", reason="VPS renewal", urgency="low")
+# A callback request is a message since reminders went (2026-12-01).
+REM = lambda: tool("take_message", caller_name="Rahul", message="Rahul called; please call him back about the VPS renewal.")
 MSG = lambda: tool("take_message", caller_name="Rahul", message="He called about the VPS.")
 
-# 1. Reminder: follow-up spoken by code, no model request for it, turn ends there.
+# 1. Callback request (a message): follow-up spoken by code, no model request for it, turn ends there.
 client.post("/start", json={})
 made = stubbed([reply(tool_calls=[REM()]), reply("Should never be asked for.")])
 r = client.post("/turn", json={"text": "it's about the vps renewal, can he call me back?"}).get_json()
 cid = agent.call_state["call_id"]
-check("reminder -> code-spoken follow-up line", r["reply"] == agent.FOLLOW_UP_LINES["reminder"]["english"] and r["ended"] is False)
+check("callback message -> code-spoken follow-up line", r["reply"] == agent.FOLLOW_UP_LINES["message"]["english"] and r["ended"] is False)
 check("follow-up made no model request (one request: the save)", len(made) == 1)
-check("follow-up logged as said + fixed_line event", r["reply"] in said_and_fixed(cid)[0] and "follow-up: reminder" in said_and_fixed(cid)[1])
+check("follow-up logged as said + fixed_line event", r["reply"] in said_and_fixed(cid)[0] and "follow-up: message" in said_and_fixed(cid)[1])
 # ... then "no" -> end_call -> neutral closing line (the follow-up already confirmed the save)
 made = stubbed([reply(tool_calls=[tool("end_call", reason="caller said no, bye", kind="done")])])
 r = client.post("/turn", json={"text": "no, bye"}).get_json()
 check("after the follow-up, 'no' -> neutral closing line", r["reply"] == agent.CLOSING_LINES["after_follow_up"]["english"] and r["ended"])
-check("outcome stays reminder", r["outcome"] == "reminder")
+check("outcome stays message", r["outcome"] == "message")
 
 # 2. Text the model wrote alongside the save is dropped, never said.
 client.post("/start", json={})
@@ -716,13 +719,13 @@ client.post("/start", json={})
 made = stubbed([reply(tool_calls=[REM()]), reply(tool_calls=[tool("end_call", reason="caller said that's all, bye", kind="done")])])
 r = client.post("/turn", json={"text": "vps renewal, that's all, bye"}).get_json()
 check("first save, even with 'that's all, bye' in the line -> follow-up, call stays open",
-      r["reply"] == agent.FOLLOW_UP_LINES["reminder"]["english"] and r["ended"] is False and len(made) == 1)
+      r["reply"] == agent.FOLLOW_UP_LINES["message"]["english"] and r["ended"] is False and len(made) == 1)
 client.post("/start", json={})
 stubbed([reply(tool_calls=[REM(), tool("end_call", reason="caller said bye", kind="done")])])
 r = client.post("/turn", json={"text": "vps renewal, bye"}).get_json()
 ev = [(row["kind"], row["detail"]) for row in db.replay(agent.call_state["call_id"])]
 check("save + end_call in one batch -> end_call refused, follow-up said, call stays open",
-      r["reply"] == agent.FOLLOW_UP_LINES["reminder"]["english"] and r["ended"] is False
+      r["reply"] == agent.FOLLOW_UP_LINES["message"]["english"] and r["ended"] is False
       and any(k == "tool_result" and d.startswith("end_call -> ERROR: can't end the call in the same turn as the first save") for k, d in ev))
 check("the refused end_call counts as a blocked attempt", "end_call" in agent.call_state["tools_blocked"])
 client.post("/start", json={})
@@ -792,7 +795,7 @@ client.post("/turn", json={"text": "vps renewal"})
 line = agent.caller_silent()
 summary = agent.finish_call()
 check("silence after the follow-up -> neutral closing line", line == agent.CLOSING_LINES["after_follow_up"]["english"])
-check("silence -> outcome logged as saved (reminder)", summary["outcome"] == "reminder")
+check("silence -> outcome logged as saved (message)", summary["outcome"] == "message")
 check("silence on an already-ended call -> nothing said", agent.caller_silent() is None)
 client.post("/start", json={})
 stubbed([reply(tool_calls=[MSG()])])
@@ -855,7 +858,7 @@ import re as _re, inspect as _inspect
 agent.call_state.update(rings=1, family=False, reason_known=True)
 _src = _inspect.getsource(agent)
 _notes = [agent.state_hint(), agent.LEAK_RETRY_NOTE]
-_notes += _re.findall(r'return \(?f?"((?:ERROR|Noted|Not connected|Jatin|Already|Reminder|Message|Call ended)[^"]*)"', _src)
+_notes += _re.findall(r'return \(?f?"((?:ERROR|Noted|Not connected|Jatin|Already|Message|Call ended)[^"]*)"', _src)
 _notes += _re.findall(r'"content": "([^"]*)"', _src)
 THIRD_PERSON = _re.compile(r"\bthe caller\b|\bcaller's\b|\bthe user\b|\bthe assistant\b|\bthe model\b", _re.I)
 check(f"found the injected notes to audit ({len(_notes)})", len(_notes) >= 15)
@@ -885,11 +888,6 @@ check("reason unknown, no_reason_given=true -> lock treats it as known, Jatin is
       agent.try_reach_owner("Rohit", no_reason_given=True).startswith("Not connected") and len(briefings) == 1)
 check("briefing carries the code-written placeholder", briefings and briefings[0].endswith(agent.NO_REASON_TEXT))
 agent.current_verdict, agent.ask_owner = real_verdict, real_ask
-r = agent.add_reminder("Rohit", "low", no_reason_given=True)
-saved = db.reminders_for_call(agent.call_state["call_id"])
-check("add_reminder with no_reason_given -> saved with the placeholder, model wrote no reason",
-      r.startswith("Reminder saved") and saved and saved[-1][2] == agent.NO_REASON_TEXT)
-check("no reason and no flag -> refused", agent.add_reminder("Rohit", "low").startswith("ERROR"))
 client.post("/hangup")
 
 print("saved notes are written to Jatin (run B leftover)")

@@ -1,6 +1,6 @@
 # WhatsApp notifications via Jatin's n8n "Jarvis notes" webhook (2026-11-26, phase 3).
 #
-# After a reminder or a message is saved, the note goes into an OUTBOX table in jarvis.db first, then a background
+# After a message is saved, the note goes into an OUTBOX table in jarvis.db first, then a background
 # worker POSTs it. The call never waits for the webhook: saving the outbox row is a local SQLite write, and the
 # POST happens on another thread. A failed POST stays in the outbox and is retried with backoff, also after a
 # server restart (start() picks up whatever is still pending).
@@ -55,20 +55,15 @@ def setup():
 
 def summary_line(kind, caller_name, text, urgency, is_family=False):
     """One line for the WhatsApp message, built by code from the saved note (no LLM rewriting).
-    Family (Jatin, 2026-11-26): "🏠 Family call – Papa left a message: ..." / "🏠 Family call – Papa wants a callback (urgent)"."""
+    "📝 Rahul left a message: ..." / family (Jatin, 2026-11-26): "🏠 Family call – Papa left a message: ...".
+    Reminders were removed (2026-12-01): a callback request is a message too."""
     text = " ".join((text or "").split())
     if len(text) > 140:
         text = text[:137].rstrip() + "..."
     urgent = " (urgent)" if urgency == "high" else ""
     if is_family:
-        if kind == "reminder":
-            about = "" if text.lower() in ("", "wants a callback") else f": {text}"
-            return f"🏠 Family call – {caller_name} wants a callback{about}{urgent}"
-        return f"🏠 Family call – {caller_name} left a message: {text}"
-    if kind == "reminder":
-        what = "wants a callback" if text.lower() in ("", "wants a callback") else f"{text}, wants a callback"
-        return f"📞 {caller_name} called: {what}{urgent}"
-    return f"📝 {caller_name} left a message: {text}"
+        return f"🏠 Family call – {caller_name} left a message: {text}{urgent}"
+    return f"📝 {caller_name} left a message: {text}{urgent}"
 
 
 def build_note(call_id, kind, n, caller_name, is_family, text, urgency=None):
@@ -78,7 +73,7 @@ def build_note(call_id, kind, n, caller_name, is_family, text, urgency=None):
         "call_id": int(call_id),
         "caller_name": caller_name,
         "is_family": bool(is_family),
-        "urgency": urgency if kind == "reminder" and urgency in ("low", "medium", "high") else None,
+        "urgency": urgency if urgency in ("low", "high") else None,
         "text": text,
         # Demo mode (JARVIS_DEMO_MODE=1): every note from a public demo call is marked, so it's never mistaken for a real one.
         "summary": ("🧪 Demo call: " if os.getenv("JARVIS_DEMO_MODE") == "1" else "")

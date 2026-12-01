@@ -96,30 +96,32 @@ def new_call(caller_id=""):
 print("success: the exact JSON shape, the secret header, logged notify_sent")
 call = new_call()
 received.clear()
-agent.add_reminder("Rahul", "high", "VPS renewal")
-nid = f"jarvis-{call}-reminder-1"
+agent.take_message("Rahul called; please call him back about the VPS renewal.", "Rahul", "high")
+nid = f"jarvis-{call}-message-1"
 check("delivered once, status sent", wait_for(lambda: outbox(nid) and outbox(nid)["status"] == "sent") and len(received) == 1)
 body = received[0]["body"]
 check("shape: exactly the agreed keys", set(body) == {"note_id", "type", "call_id", "caller_name", "is_family", "urgency", "text", "summary"})
 check("values: note_id, type, call_id int, name, not family, urgency, text as saved",
-      body["note_id"] == nid and body["type"] == "reminder" and body["call_id"] == call and body["caller_name"] == "Rahul"
-      and body["is_family"] is False and body["urgency"] == "high" and body["text"] == "VPS renewal")
-check("summary: one line from code", body["summary"] == "📞 Rahul called: VPS renewal, wants a callback (urgent)")
+      body["note_id"] == nid and body["type"] == "message" and body["call_id"] == call and body["caller_name"] == "Rahul"
+      and body["is_family"] is False and body["urgency"] == "high"
+      and body["text"] == "Rahul called; please call him back about the VPS renewal.")
+check("summary: one line from code",
+      body["summary"] == "📝 Rahul left a message: Rahul called; please call him back about the VPS renewal. (urgent)")
 check("X-Jarvis-Secret header sent", received[0]["secret"] == SECRET)
 check("notify_sent logged", events(call, "notify_sent") == [f"{nid} (attempt 1)"])
 agent.take_message("Rahul called; the invoice is ready.", caller_name="Rahul")
 agent.take_message("Also, the server bill went up this month.", caller_name="Rahul")
-check("messages: own counter, urgency null", wait_for(lambda: len(received) == 3)
-      and [r["body"]["note_id"] for r in received[1:]] == [f"jarvis-{call}-message-1", f"jarvis-{call}-message-2"]
-      and received[1]["body"]["urgency"] is None and received[1]["body"]["text"] == "Rahul called; the invoice is ready."
+check("next messages: counter goes on, urgency low by default", wait_for(lambda: len(received) == 3)
+      and [r["body"]["note_id"] for r in received[1:]] == [f"jarvis-{call}-message-2", f"jarvis-{call}-message-3"]
+      and received[1]["body"]["urgency"] == "low" and received[1]["body"]["text"] == "Rahul called; the invoice is ready."
       and received[1]["body"]["summary"] == "📝 Rahul left a message: Rahul called; the invoice is ready.")
 
 print("500, then a retry with the SAME note_id")
 call = new_call()
 received.clear()
 script[:] = [(500, {"error": "boom"}, 0), (200, {"saved": True}, 0)]
-agent.add_reminder("Priya", "low", "invoice")
-nid = f"jarvis-{call}-reminder-1"
+agent.take_message("Priya called; the invoice is late.", "Priya")
+nid = f"jarvis-{call}-message-1"
 check("retried and delivered", wait_for(lambda: outbox(nid)["status"] == "sent"))
 check("both attempts used the same note_id", [r["body"]["note_id"] for r in received] == [nid, nid])
 check("notify_failed logged with the reason, then notify_sent",
@@ -186,10 +188,10 @@ print("slow webhook never delays the call")
 call = new_call()
 script[:] = [(200, {"saved": True}, 3)]
 started = time.time()
-result = agent.add_reminder("Karan", "medium", "logo design")
+result = agent.take_message("Karan called; about the logo design.", "Karan")
 spent = time.time() - started
-check(f"saving took {spent * 1000:.0f} ms while the webhook takes 3 s", spent < 0.5 and result.startswith("Reminder saved"))
-check("...and the note still arrives", wait_for(lambda: outbox(f"jarvis-{call}-reminder-1")["status"] == "sent", 8))
+check(f"saving took {spent * 1000:.0f} ms while the webhook takes 3 s", spent < 0.5 and result.startswith("Message saved"))
+check("...and the note still arrives", wait_for(lambda: outbox(f"jarvis-{call}-message-1")["status"] == "sent", 8))
 
 print("URL not set: off, nothing errors, nothing queued")
 os.environ["N8N_JARVIS_WEBHOOK_URL"] = ""
@@ -206,12 +208,12 @@ print("family: mapped name, or 'Family member'; is_family true")
 os.environ["FAMILY_NAMES"] = "1111:Papa,2222:Mummy"
 received.clear()
 call = new_call("1111")  # the scripted ring gets no answer: a family call that goes on
-agent.add_reminder()
+agent.take_message("Call me back.", urgency="high")
 agent.take_message("Come home early.", caller_name="Beta")
-check("1111 -> Papa, is_family, family reminder text 'wants a callback'", wait_for(lambda: len(received) == 2)
+check("1111 -> Papa, is_family, both messages", wait_for(lambda: len(received) == 2)
       and [(r["body"]["caller_name"], r["body"]["is_family"], r["body"]["type"]) for r in received]
-      == [("Papa", True, "reminder"), ("Papa", True, "message")]
-      and received[0]["body"]["text"] == "wants a callback" and received[0]["body"]["summary"] == "🏠 Family call – Papa wants a callback"
+      == [("Papa", True, "message"), ("Papa", True, "message")]
+      and received[0]["body"]["summary"] == "🏠 Family call – Papa left a message: Call me back. (urgent)"
       and received[1]["body"]["summary"] == "🏠 Family call – Papa left a message: Come home early.")
 received.clear()
 call = new_call("3333")
@@ -222,13 +224,12 @@ os.environ.pop("FAMILY_NAMES")
 print("WhatsApp formats: family vs normal (Jatin, 2026-11-26)")
 check("family message", notify.summary_line("message", "Papa", "Come home early.", None, True)
       == "🏠 Family call – Papa left a message: Come home early.")
-check("family callback, urgent", notify.summary_line("reminder", "Papa", "wants a callback", "high", True)
-      == "🏠 Family call – Papa wants a callback (urgent)")
-check("family callback with a reason", notify.summary_line("reminder", "Family member", "electricity bill", "low", True)
-      == "🏠 Family call – Family member wants a callback: electricity bill")
-check("normal callers keep the old format", notify.summary_line("reminder", "Rahul", "VPS", "high")
-      == "📞 Rahul called: VPS, wants a callback (urgent)"
-      and notify.summary_line("message", "Neha", "The site is live.", None) == "📝 Neha left a message: The site is live.")
+check("family message, urgent", notify.summary_line("message", "Papa", "Call me back.", "high", True)
+      == "🏠 Family call – Papa left a message: Call me back. (urgent)")
+check("normal message, plain and urgent", notify.summary_line("message", "Neha", "The site is live.", None)
+      == "📝 Neha left a message: The site is live."
+      and notify.summary_line("message", "Rahul", "Call me back about the VPS.", "high")
+      == "📝 Rahul left a message: Call me back about the VPS. (urgent)")
 
 print("only the real server sends")
 import importlib

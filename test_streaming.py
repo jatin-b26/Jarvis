@@ -1492,8 +1492,11 @@ check("prompt: no phone-number ask; callback wording", "Never ask for their phon
       and "say you'll note that they want one" in agent.SYSTEM_PROMPT and "or that you'll ask him to" in agent.SYSTEM_PROMPT)
 check("prompt: offer after name + reason even without a request", "even if they never asked for Jatin" in agent.SYSTEM_PROMPT
       and "Hasn't asked for Jatin" not in agent.SYSTEM_PROMPT)
-check("old fallback 'I can't put you through right now' gone from the code lines",
-      not any("can't put you through" in l.lower() for ls in agent.all_fixed_lines().values() for l in ls))
+# The #1509 fallback said it before any ring (untrue then). Since call #18 the save-refused line says it, only after a
+# ring that didn't connect (true then, Jatin's wording 2026-12-03): nowhere else.
+check("'I can't put you through right now' only in the after-a-ring save-refused line",
+      [l for ls in agent.all_fixed_lines().values() for l in ls if "can't put you through" in l.lower()]
+      == [agent.REFUSAL_LINES["no_note_asked"]["english"]])
 
 # Retry after a ring (live calls #15/#16, 2026-12-03): code answers, no model request.
 LIVE_RETRIES = ["Try again, please.", "I'm saying, can you try again please?",
@@ -1522,6 +1525,27 @@ check("retry: message saved -> 'already saved' line, no new save",
       said == agent.RETRY_LINES["saved"]["english"] and not model_requests
       and agent.call_state["tools_used"].count("take_message") == 1)
 check("retry: lines are in the cache plan", agent.RETRY_LINES["saved"]["hinglish"] in agent.all_fixed_lines()["hinglish"])
+
+print("no three identical message offers in a row (live call #18)")
+check("retry words: 'try to connect him' / 'connect him' / 'try to call' (call #18 turn 4)",
+      all(agent.asks_retry_after_ring(l) for l in ("No, it's pretty damn urgent. It's about our investor. Can you please try to connect him?",
+                                                  "just connect him", "can you try to call him once more")))
+new_call()
+agent.call_state.update(rings=1, turns=3, speech_lang="english")
+agent.call_state["messages"].append({"role": "assistant", "content": agent.DECLINE_LINES["english"]})
+script()
+said = agent.handle_turn("No, it's pretty damn urgent. Can you please try to connect him?")
+check("retry right after the decline line -> the shorter offer, not the same offer again",
+      said == agent.OFFER_AGAIN_LINES["english"] and not model_requests and "retry after ring: offer_again" in events("fixed_line"))
+said = agent.handle_turn("Now I'd like you to call him back")
+check("next retry -> the full retry line (they alternate, never the short one twice)",
+      said == agent.RETRY_LINES["not_saved"]["english"])
+check("offer-again and new save-refused lines are in the cache plan",
+      agent.OFFER_AGAIN_LINES["hinglish"] in agent.all_fixed_lines()["hinglish"]
+      and agent.OFFER_AGAIN_LINES["english"] in agent.all_fixed_lines()["english"]
+      and agent.REFUSAL_LINES["no_note_asked"]["english"] in agent.all_fixed_lines()["english"])
+check("save-refused line no longer echoes the decline line",
+      "couldn't take the call" not in agent.REFUSAL_LINES["no_note_asked"]["english"])
 
 check("page: a filler plays to the end, the reply queues after it (call #17: no fade, no overlap)",
       "cutFiller" not in page and "fillerPlaying" not in page and "setTargetAtTime" not in page
@@ -1665,8 +1689,8 @@ agent.call_state.update(turns=2, reason_known=True)
 check("no ring yet -> no lock (they asked for a message themselves)",
       agent.take_message("Rahul called; the VPS renewal is due.", "Rahul") != agent.REFUSAL_RESULTS["no_note_asked"])
 check("lines: no_note_asked in both languages, in the cache plan, judge prompt has the field",
-      set(agent.REFUSAL_LINES["no_note_asked"]) == {"english", "hinglish"}
-      and agent.REFUSAL_LINES["no_note_asked"]["hinglish"] in agent.all_fixed_lines()["hinglish"]
+      set(agent.REFUSAL_LINES["no_note_asked"]) == {"english", "hinglish", "hinglish_female"}
+      and agent.pick_line(agent.REFUSAL_LINES["no_note_asked"], "hinglish") in agent.all_fixed_lines()["hinglish"]
       and '"caller_wants_note": true or false' in agent.JUDGE_PROMPT)
 check("judge prompt: a brief or vague reason counts (call #17)",
       "even briefly or vaguely" in agent.JUDGE_PROMPT and "we were supposed to go to a cafe" in agent.JUDGE_PROMPT)

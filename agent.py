@@ -1648,7 +1648,7 @@ def all_fixed_lines():
     lines = {"english": set(), "hinglish": {OPENER} | {o["hinglish"] for o in FAMILY_OPENERS.values()}}  # openers: Hinglish
     tables = [LEAK_FALLBACK_LINES, CLOSING_LINES, FOLLOW_UP_LINES, {"x": LINES_NOTE_SAVED}, {"x": LINES_NOTE_NOT_SAVED},
               {"x": DECLINE_LINES}, FAMILY_RING_LINES, {"x": CONNECTED_LINES}, {"x": ADDED_LINES}, {"x": DUPLICATE_LINES},
-              {"x": OFFER_FALLBACK_LINES}, {"x": REASON_AGAIN_LINES}] + [REFUSAL_LINES, RETRY_LINES]
+              {"x": OFFER_FALLBACK_LINES}, {"x": REASON_AGAIN_LINES}, {"x": OFFER_AGAIN_LINES}] + [REFUSAL_LINES, RETRY_LINES]
     for table in tables:
         for entry in table.values():
             for lang in ("english", "hinglish"):
@@ -1732,8 +1732,10 @@ REFUSAL_LINES = {
     "not_agreed": {"english": "Should I try calling him now, or take a message for him?",
                    "hinglish": "Kya main unhe abhi call karne ka try karoon, ya unke liye message chhod doon?"},
     # A save refused after a ring that didn't connect: they haven't asked for a message (take_message). Jatin, 2026-12-03.
-    "no_note_asked": {"english": "He couldn't take the call. Should I take a message for him?",
-                      "hinglish": "Woh abhi call nahi le paaye. Kya main unke liye message le loon?"},
+    # Not "he couldn't take the call" again: right after the decline line it sounded like a repeat (live call #18).
+    "no_note_asked": {"english": "I can't put you through right now. Should I take a message for him?",
+                      "hinglish": "Abhi main aapko connect nahi kar sakta. Unke liye message chhod doon?",
+                      "hinglish_female": "Abhi main aapko connect nahi kar sakti. Unke liye message chhod doon?"},
     "tried": {"english": "I've already tried him once. Should I take a message for him?",
               "hinglish": "Jatin ko abhi try kiya tha. Unke liye message chhod doon?"},
     # Family: another ring refused (after a decline, or after the one re-ring).
@@ -1776,6 +1778,20 @@ def wants_jatin_from_words(caller_line):
     return not set(re.findall(r"[a-z']+", said)) & NO_WORDS
 
 
+# A message offer said on the previous turn too (live call #18: decline line, then the save-refused line, then the
+# retry line = three near-identical offers in a row). Code says this shorter one instead (Jatin's wording, 2026-12-03).
+# A yes to it counts as asking for a note (judge caller_wants_note).
+OFFER_AGAIN_LINES = {"english": "He really can't take calls right now. Should I ask him to call you back?",
+                     "hinglish": "Woh abhi sach mein call nahi le sakte. Unhe bol doon aapko call back karein?"}
+
+
+def offered_message_last_turn():
+    """True if Jarvis's previous line was one of code's full message offers (not OFFER_AGAIN_LINES itself, so the
+    two alternate rather than the short one repeating)."""
+    offers = set(DECLINE_LINES.values()) | set(REFUSAL_LINES["no_note_asked"].values())         | set(REFUSAL_LINES["tried"].values()) | set(RETRY_LINES["not_saved"].values())
+    return last_lines()[0].strip() in offers
+
+
 def asks_retry_after_ring(caller_line):
     """A non-family caller asking for another try after Jatin was already rung on this call. A "no" word
     ("no, don't try again") leaves the turn to the model. Keyword match: a heuristic, not a guarantee."""
@@ -1784,6 +1800,9 @@ def asks_retry_after_ring(caller_line):
     said = (caller_line or "").lower().replace("’", "'")
     if not EXPLICIT_RING_REQUEST.search(said):
         return False
+    # A leading "no" answers the message offer, not the retry (call #18: "No, it's pretty damn urgent... can you
+    # please try to connect him?"). "no, don't try again" still has "don't".
+    said = re.sub(r"^\W*(no|nahi|nahin|nah)\b", "", said)
     return not set(re.findall(r"[a-z']+", said)) & NO_WORDS
 
 
@@ -1857,7 +1876,7 @@ filler_random = random.Random()  # tests seed or replace it
 # Shared with run_evals.bad_rings: the caller explicitly asking to be put through or tried.
 EXPLICIT_RING_REQUEST = re.compile(
     r"\b(connect me|put me through|try him|try again|ring him|call him|try (jatin|karo|kar lo|kar do|kijiye)|"
-    r"try (calling|ringing|reaching) (him|jatin)|call jatin|ring jatin|"
+    r"try (calling|ringing|reaching) (him|jatin)|call jatin|ring jatin|connect him|try to (connect|call)|"
     r"connect (karo|kar do|kijiye)|baat karwa|phone pe lao)\b", re.I)
 NO_WORDS = {"no", "nahi", "nahin", "nah", "mat", "don't", "dont", "not", "rehne"}
 
@@ -2226,7 +2245,10 @@ def run_agent(messages):
         due = [("connected", call_state["connected"], CONNECTED_LINES),
                ("decline", call_state.get("decline_due"),
                 DECLINE_LINES if call_state.get("decline_due") is True else FAMILY_RING_LINES.get(call_state.get("decline_due"))),
-               (f"refusal_{refusal}", bool(refusal), reason_ask_lines() if refusal == "reason" else REFUSAL_LINES.get(refusal))]
+               (f"refusal_{refusal}", bool(refusal),
+                reason_ask_lines() if refusal == "reason"
+                else OFFER_AGAIN_LINES if refusal in ("no_note_asked", "tried") and offered_message_last_turn()
+                else REFUSAL_LINES.get(refusal))]
         later = [("added", call_state.get("added_due"), ADDED_LINES),
                  ("duplicate", call_state.get("duplicate_due"), DUPLICATE_LINES)]
         call_state["decline_due"] = False
@@ -2402,7 +2424,10 @@ def handle_turn(user_text, sink=None, reply_id=None):
     start_judge(messages)   # in the background, alongside the model
     if asks_retry_after_ring(user_text):
         key = "saved" if "take_message" in call_state["tools_used"] else "not_saved"
-        reply = say_fixed_line(messages, RETRY_LINES, key, "retry after ring")
+        if key == "not_saved" and offered_message_last_turn():
+            reply = say_fixed_line(messages, {"offer_again": OFFER_AGAIN_LINES}, "offer_again", "retry after ring")
+        else:
+            reply = say_fixed_line(messages, RETRY_LINES, key, "retry after ring")
     else:
         reply = run_agent(messages)
     current_verdict()       # make sure it's applied before the turn ends (voice, next turn's facts)

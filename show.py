@@ -12,6 +12,23 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 call_id = int(sys.argv[1])
 
 
+def client_split(ct):
+    """Where a spoken turn's time went, from the page's and the server's clocks (2026-12-03). Durations only,
+    so the two clocks never need to agree. None for turns logged before the split existed."""
+    need = ("to_send", "to_heard", "heard_srv")
+    if not all(k in ct for k in need):
+        return None
+    upload = ct["to_heard"] - ct["to_send"] - ct["heard_srv"]  # clip on the wire + proxy, before the server had it
+    parts = [f"tail+encode {ct['to_send']} ms", f"upload {upload} ms",
+             f"server receive {ct.get('read_ms', '?')} ms", f"server to transcript {ct['heard_srv']} ms"]
+    if "say_srv" in ct and "to_reply_text" in ct:
+        # The same offset should hold for the first line; anything extra = held on the way back (a buffering proxy).
+        parts.append(f"download delay {(ct['to_reply_text'] - ct['say_srv']) - (ct['to_heard'] - ct['heard_srv'])} ms")
+    if "to_first_sound" in ct and "to_reply_text" in ct:
+        parts.append(f"text to sound {ct['to_first_sound'] - ct['to_reply_text']} ms")
+    return "split: " + ", ".join(parts)
+
+
 def timing_line(t):
     """One turn's timing as one readable line. Voice stages appear only on web calls."""
     parts = []
@@ -46,6 +63,9 @@ for row in db.replay(call_id):
         ct = json.loads(detail)
         detail = (f"turn {ct['turn']}: page saw the reply text {ct.get('to_reply_text', 0) / 1000:.1f}s and the first "
                   f"sound {ct.get('to_first_sound', 0) / 1000:.1f}s after the talk button was released")
+        split = client_split(ct)
+        if split:
+            detail += "\n" + " " * 30 + split
     elif row["kind"] == "speech":  # step A: one line played by /speech (cached or streamed)
         sp = json.loads(detail)
         speech.append(sp)

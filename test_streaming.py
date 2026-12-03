@@ -663,7 +663,8 @@ check("#1062 (not agreed): 'try him or a message?' by code; 'koshish karti hoon'
       said == [agent.REFUSAL_LINES["not_agreed"]["hinglish"]] and "koshish" not in json.dumps(agent.call_state["messages"]))
 said = refused_turn({"wants_jatin_turn": 1, "turns": 4, "rings": 1, "reason_known": True}, '{"caller_name": "Neha", "reason": "website"}',
                     text="please try him once more", lang="english", agreed=True)
-check("already tried once: the English 'already tried' line", said == [agent.REFUSAL_LINES["tried"]["english"]])
+check("already tried once: code's retry line, no model request (2026-12-03)",
+      said == [agent.RETRY_LINES["not_saved"]["english"]] and not model_requests)
 said = refused_turn({"wants_jatin_turn": 1, "turns": 2}, '{"caller_name": "", "reason": "website"}',
                     text="just put me through", lang="english", agreed=True)
 check("no name: the English 'name first' line", said == [agent.REFUSAL_LINES["name"]["english"]])
@@ -850,8 +851,8 @@ agent.run_call = _orig_run_call
 agent.main_client, agent.MAIN_PROVIDER = real_main, real_provider
 agent.client.chat.completions.create = real_client_create
 
-# ---------- filler for slow turns (2026-11-25, rotation + threshold 2026-11-26; re-arm 2026-11-27) ----------
-print("filler: random cached line, re-armed on the same slow turn, no back-to-back within 3s, ~1/3 skipped")
+# ---------- filler for slow turns (2026-11-25; rewritten 2026-12-03 after live calls #15/#16) ----------
+print("filler: short sounds, picked after the caller's words, no cap per turn, never the last two again")
 client = server.app.test_client()
 real_cached = voice.cached_pcm
 ALL_FILLERS = set(agent.FILLER_LINES["english"]) | set(agent.FILLER_LINES["hinglish"])
@@ -859,59 +860,87 @@ voice.cached_pcm = lambda text, lang: (b"\x02\x00" * 2400) if text in ALL_FILLER
 check("no call -> empty audio", client.get("/filler").data == b"")
 client.post("/start", json={})
 agent.call_state["speech_lang"] = "hinglish"
+_wait_save = server.FILLER_WAIT_S
+server.FILLER_WAIT_S = 0.3
 
 
-def filler_on(turn):
+def turn_ready(rid, turn):
+    """A caller turn whose words are known (what handle_turn sets), nothing said yet."""
     agent.call_state["turns"] = turn
-    r = client.get("/filler")
+    agent.call_state["reply"] = agent.new_reply(reply_id=rid)
+    agent.call_state["caller_line_for"] = rid
+
+
+def ask(rid):
+    r = client.get(f"/filler?reply={rid}")
     return (json.loads(events("filler")[-1])["line"] if r.data else None), r
 
 
 agent.filler_random = __import__("random").Random(7)
-line, r = None, None
-for turn in range(1, 6):  # first non-skip
-    line, r = filler_on(turn)
-    if line:
-        break
-check("Hinglish filler: one of the 4 lines, cached audio", line in agent.FILLER_LINES["hinglish"]
+turn_ready("r1", 1)
+first, r = ask("r1")
+check("Hinglish filler: one of the 4 sounds, cached audio", first in agent.FILLER_LINES["hinglish"]
       and len(r.data) == 4800 and r.mimetype == "audio/pcm" and len(agent.FILLER_LINES["hinglish"]) == 4)
-check("never on two turns in a row within 3s: the next turn is silent, logged as skipped",
-      filler_on(turn + 1)[0] is None and client.get("/filler").data == b"" and events("filler_skipped"))
-second, r2 = filler_on(turn)  # page re-ask on the SAME slow turn
-check("same turn re-ask gets a different line (re-arm), not silence",
-      second is not None and second != line and r2.data and second in agent.FILLER_LINES["hinglish"])
-third = filler_on(turn)[0]  # third ask: hinglish ack has only 2 lines, so it rotates back, never stuck on one
-check("same turn third ask is not a skip and not the line still playing", third is not None and third != second)
-# Over many turns with a filler due every turn (the 2.0 s case): never back to back across turns
-# (last_filler_at is just set, so turn+1 within 3s still skips), never the same line twice in a row,
-# about a third of the eligible turns skipped, and so about 40% of turns get one.
-agent.filler_random = __import__("random").Random(11)
-agent.call_state.pop("last_filler", None), agent.call_state.pop("last_filler_turn", None)
-agent.call_state.pop("last_filler_at", None)
+second, r2 = ask("r1")
+check("second ask on the same turn: a different sound", second in agent.FILLER_LINES["hinglish"] and second != first)
+third, r3 = ask("r1")
+check("third ask on the same turn: still a sound (no cap), not either of the last two",
+      third in agent.FILLER_LINES["hinglish"] and third not in (first, second))
+turn_ready("r2", 2)
+nxt, _ = ask("r2")
+check("next turn: not either of the last two played", nxt is not None and nxt not in (second, third))
+# Many turns, two asks each: never one of the previous two sounds ("Hmm... Right... Hmm... Right..." can't happen).
 agent.call_state["speech_lang"] = "english"
-plays = [(t, filler_on(t)[0]) for t in range(100, 400)]
-played = [(t, l) for t, l in plays if l]
-check("English, no context (acknowledgement): the 3 ack lines, all used",
-      {l for _, l in played} == set(agent.FILLER_GROUPS["ack"]["english"]))
-check("never on two turns in a row (simulated calls are <3s apart)", all(b[0] - a[0] >= 2 for a, b in zip(played, played[1:])))
-check("never the same line twice in a row", all(a[1] != b[1] for a, b in zip(played, played[1:])))
-eligible = [l for (t, l), prev in zip(plays[1:], plays) if not prev[1]]
-skip_share = sum(1 for l in eligible if l is None) / len(eligible)
-check(f"random skip about a third of eligible turns ({skip_share:.0%}); filler on {len(played) / len(plays):.0%} of turns",
-      0.25 <= skip_share <= 0.42 and 0.33 <= len(played) / len(plays) <= 0.47)
-# A previous turn's filler that is already >3s old no longer blocks the next turn.
-agent.call_state["last_filler_turn"] = 50
-agent.call_state["last_filler_at"] = time.time() - 5.0
-agent.call_state.pop("last_filler", None)
-_rng_save = agent.filler_random
-agent.filler_random = type("NoSkip", (), {"random": lambda self: 0.99, "choice": lambda self, o: o[0]})()
-check("next turn allowed when the last filler is >3s old", filler_on(51)[0] is not None)
-agent.filler_random = _rng_save
+seq = []
+for t in range(10, 110):
+    turn_ready(f"m{t}", t)
+    seq += [x for x in (ask(f"m{t}")[0], ask(f"m{t}")[0]) if x]
+check("100 turns x 2 asks: every sound differs from the two before it",
+      len(seq) == 200 and all(seq[i] not in seq[max(0, i - 2):i] for i in range(len(seq))))
+check("English uses all four sounds", set(seq) == set(agent.FILLER_LINES["english"]))
+turn_ready("long", 150)
+long_turn = [ask("long")[0] for _ in range(6)]
+check("a long turn keeps getting sounds (6 asks), never one of the two before",
+      all(long_turn) and all(long_turn[i] not in long_turn[max(0, i - 2):i] for i in range(6)))
+
+# Skips: no caller words yet / an empty press / the reply started / a ring this turn.
+agent.call_state["turns"] = 200
+agent.call_state["reply"] = agent.new_reply(reply_id="old")
+agent.call_state["caller_line_for"] = "old"
+t0 = time.time()
+line, r = ask("slow")
+check("words not known within the wait -> silence (kind no_turn), after waiting",
+      line is None and json.loads(events("filler_skipped")[-1])["kind"] == "no_turn" and time.time() - t0 >= 0.25)
+agent.call_state["reply"] = agent.new_reply(reply_id="empty")
+agent.call_state["reply"]["said"].append(server.DIDNT_CATCH)
+t0 = time.time()
+line, r = ask("empty")
+check("empty press ('didn't catch that' already said) -> silence at once (no_turn)",
+      line is None and json.loads(events("filler_skipped")[-1])["kind"] == "no_turn" and time.time() - t0 < 0.2)
+turn_ready("started", 201)
+agent.call_state["reply"]["said"].append("Thanks, Rahul.")
+line, r = ask("started")
+check("reply already started -> silence (reply_started)",
+      line is None and json.loads(events("filler_skipped")[-1])["kind"] == "reply_started")
+turn_ready("ringing", 202)
+agent.call_state["rang_on_turn"] = 202
+line, r = ask("ringing")
+check("a ring this turn -> silence (ring): nothing over the hold line or the decline line",
+      line is None and json.loads(events("filler_skipped")[-1])["kind"] == "ring")
+check("server: ring_owner marks the turn", 'agent.call_state["rang_on_turn"] = agent.call_state.get("turns")' in
+      open("server.py", encoding="utf-8").read())
+agent.call_state["turns"] = 203
+agent.call_state["reply"] = agent.new_reply(reply_id="late")
+agent.call_state["caller_line_for"] = None
+threading.Timer(0.15, lambda: agent.call_state.update(caller_line_for="late")).start()
+line, r = ask("late")
+check("waits for the words: transcribed 0.15 s later -> a sound", line in agent.FILLER_LINES["english"])
+check("handle_turn records whose words are known", 'call_state["caller_line_for"] = reply_id' in open("agent.py", encoding="utf-8").read())
+server.FILLER_WAIT_S = _wait_save
 check("never in the model's history", not any(f in json.dumps(agent.call_state["messages"]) for f in ALL_FILLERS))
 voice.cached_pcm = lambda text, lang: None
-agent.filler_random = type("NoSkip", (), {"random": lambda self: 0.99, "choice": lambda self, o: o[0]})()
-agent.call_state["turns"] += 5
-check("not cached -> empty audio, never synthesised live", client.get("/filler").data == b""
+turn_ready("nocache", 300)
+check("not cached -> empty audio, never synthesised live", client.get("/filler?reply=nocache").data == b""
       and json.loads(events("filler")[-1])["cached"] is False)
 voice.cached_pcm = real_cached
 client.post("/hangup")
@@ -920,17 +949,18 @@ for lang in ("english", "hinglish"):
         check(f"{lang} filler {line!r}: cached set, passes leak/claim/gender checks",
               line in agent.all_fixed_lines()[lang] and agent.leak_check(line, "", "") is None and not agent.claims_action(line)
               and not agent.MASCULINE_FIRST_PERSON.search(line))
-check("no filler starts with a word replies often start with (Got it / Okay / Sure / Theek hai / Haan)",
-      not {l.split()[0].strip(".").lower() for ls in agent.FILLER_LINES.values() for l in ls} & {"got", "okay", "ok", "sure", "theek", "haan"})
-check("every filler is in the cached set for its own language (lists differ in length)",
+# 2026-12-03 (Jatin): "Okay..." and "Theek hai..." kept although replies often start with them (echo accepted).
+check("no filler starts with Got it / Sure",
+      not {l.split()[0].strip(".").lower() for ls in agent.FILLER_LINES.values() for l in ls} & {"got", "sure"})
+check("every filler is in the cached set for its own language",
       all(l in agent.all_fixed_lines()[lang] for lang in ("english", "hinglish") for l in agent.FILLER_LINES[lang]))
 import run_evals as _re3
 check("eval filler echo: 'Hmm...' then 'Hmm, okay' counts; 'Achha...' then 'Accha theek hai' counts; 'Right...' then 'Okay' doesn't",
       _re3.filler_echo("Hmm...", "Hmm, okay.") and _re3.filler_echo("Achha...", "Accha theek hai.") and not _re3.filler_echo("Right...", "Okay."))
-check("page: filler re-arms until a line arrives, only while nothing has arrived, cleared on barge-in",
-      "FILLER_AFTER_MS" in page and "FILLER_REPEAT_MS" in page and "reply.items.length === 0" in page
-      and "clearTimeout(fillerTimer)" in page and 'queueLine("filler", null)' in page
-      and "stillWaiting()" in page and ".finally(" in page)
+check("page: re-asks while nothing has arrived (no cap), sends the reply id, cleared on barge-in",
+      "FILLER_AFTER_MS" in page and "FILLER_MAX_ASKS" not in page and "reply.items.length === 0" in page
+      and "clearTimeout(fillerTimer)" in page and '"filler?reply=" + encodeURIComponent(reply.id)' in page
+      and "stillWaiting()" in page)
 
 # ---------- #1404: reason missing in the call but already answered -> the model retries ----------
 print("#1404: 'aise hi' already answered -> no code line, the model fixes the call and rings")
@@ -1369,54 +1399,32 @@ for note, lead in (("Family called; they asked you to come home.", True), ("Papa
                    ("Please tell him to come home quickly.", True), ("Come home early.", False), ("Bring milk on the way.", False)):
     check(f"eval lead-in check: {note!r} -> {lead}", bool(_re4.LEAD_IN.search(note)) == lead)
 
-print("fillers by situation (2026-11-26, approved mapping)")
+print("filler situation (2026-12-03: one group of short sounds; none after 'anything else?')")
 FU_EN = agent.FOLLOW_UP_LINES["message"]["english"]
 FU_HI = agent.pick_line(agent.FOLLOW_UP_LINES["message"], "hinglish")
 for last, caller, kind, label in (
         (FU_EN, "no thanks, bye", "none", "after 'anything else?' (English)"),
         (FU_HI, "nahi bas, bye", "none", "after 'Aur kuch batana hai unhe?' (female Hinglish)"),
-        ("Thanks, Rahul. What's it about?", "connect me please", "working", "explicit request"),
-        ("Thanks, Rahul.", "haan try kar lo", "working", "'haan try kar lo' is a request by itself"),
-        ("Do you want me to try him, or take a message?", "yes please", "working", "yes to an offer"),
-        (agent.FAMILY_OPENERS["no_pickup"]["hinglish"], "haan", "working", "yes to the family no-pickup opener"),
-        (agent.OFFER_FALLBACK_LINES["english"], "okay sure", "working", "yes to the options line"),
-        ("Do you want me to try him, or take a message?", "no, just a message", "ack", "a no to an offer"),
-        (agent.FAMILY_OPENERS["no_pickup"]["hinglish"], "nahi, theek hai", "ack", "'nahi, theek hai' is not a yes"),
-        ("Can I take your name?", "what does Jatin do?", "working", "a question (ends with ?)"),
-        ("Can I take your name?", "kya woh office mein hai", "working", "a Hinglish question word"),
-        ("Can I take your name?", "I'm Rahul.", "ack", "answered a question"),
-        ("Thanks, Rahul.", "it's about the VPS renewal", "ack", "anything else"),
-        ("Thanks, Rahul.", "okay", "ack", "a bare okay with no offer before it")):
+        ("Thanks, Rahul. What's it about?", "connect me please", "ack", "explicit request: a sound, no 'working' phrase"),
+        ("Can I take your name?", "what does Jatin do?", "ack", "a question"),
+        ("Thanks, Rahul.", "it's about the VPS renewal", "ack", "anything else")):
     check(f"{label}: {kind}", agent.filler_kind(last, caller) == kind)
-check("groups: approved lines, all cached, no word replies often start with",
-      agent.FILLER_GROUPS == {"ack": {"english": ["Hmm...", "Right...", "Alright..."], "hinglish": ["Achha...", "Hmm..."]},
-                              "working": {"english": ["One second...", "Let me see..."], "hinglish": ["Ek second...", "Ek minute..."]}}
-      and all(l in agent.all_fixed_lines()[lang] for g in agent.FILLER_GROUPS.values() for lang, ls in g.items() for l in ls))
-check("'none' never plays and doesn't count as a played turn", agent.pick_filler({}, "english", 5, agent.random.Random(1), "none") is None)
-st, rng, got = {}, agent.random.Random(3), []
-for t in range(0, 200, 2):
-    got.append(agent.pick_filler(st, "hinglish", t, rng, "working"))
-played_w = [g for g in got if g]
-check("working (Hinglish): only Ek second / Ek minute, never the same twice in a row, ~1/3 skipped",
-      set(played_w) == {"Ek second...", "Ek minute..."} and all(a != b for a, b in zip(played_w, played_w[1:]))
-      and 0.2 < got.count(None) / len(got) < 0.45)
-# The server path: the situation comes from the call's own history.
+check("approved sounds only, no 'working' group",
+      agent.FILLER_LINES == {"english": ["Hmm...", "Right...", "Alright...", "Okay..."],
+                             "hinglish": ["Achha...", "Hmm...", "Haan...", "Theek hai..."]}
+      and not hasattr(agent, "FILLER_GROUPS") and not hasattr(agent, "MAX_FILLERS_PER_TURN"))
+check("'none' never plays", agent.pick_filler({}, "english", 5, agent.random.Random(1), "none") is None)
 client = server.app.test_client()
 voice.cached_pcm = lambda text, lang: b"\x02\x00" * 2400
 client.post("/start", json={})
 agent.call_state["speech_lang"] = "english"
-agent.filler_random = type("NoSkip", (), {"random": lambda self: 0.99, "choice": lambda self, o: o[0]})()
 agent.call_state["messages"] += [{"role": "assistant", "content": FU_EN}, {"role": "user", "content": "no thanks, bye"}]
 agent.call_state["turns"] = 50
-r = client.get("/filler")
+agent.call_state["reply"] = agent.new_reply(reply_id="fu")
+agent.call_state["caller_line_for"] = "fu"
+r = client.get("/filler?reply=fu")
 check("server: after the follow-up -> silence, logged as skipped with kind none",
       r.data == b"" and json.loads(events("filler_skipped")[-1]) == {"turn": 50, "kind": "none"})
-agent.call_state["messages"] += [{"role": "assistant", "content": "Should I try calling him, or take a message?"},
-                                 {"role": "user", "content": "haan try kar lo"}]
-agent.call_state["turns"] = 60
-r = client.get("/filler")
-check("server: a yes to an offer -> 'One second...', logged with kind working",
-      r.data and json.loads(events("filler")[-1])["line"] == "One second..." and json.loads(events("filler")[-1])["kind"] == "working")
 client.post("/hangup")
 voice.cached_pcm = lambda text, lang: None
 import run_evals as _re5
@@ -1485,6 +1493,59 @@ check("prompt: offer after name + reason even without a request", "even if they 
       and "Hasn't asked for Jatin" not in agent.SYSTEM_PROMPT)
 check("old fallback 'I can't put you through right now' gone from the code lines",
       not any("can't put you through" in l.lower() for ls in agent.all_fixed_lines().values() for l in ls))
+
+# Retry after a ring (live calls #15/#16, 2026-12-03): code answers, no model request.
+LIVE_RETRIES = ["Try again, please.", "I'm saying, can you try again please?",
+                   "uh, can you try calling him instead? Like, I want to talk to him, it's pretty urgent.",
+                   "Yeah sure, but can you try calling him right now?",
+                   "uh, can you try calling him again? It's pretty damn urgent."]
+new_call()
+check("retry: no ring yet -> the model handles it", not agent.asks_retry_after_ring(LIVE_RETRIES[0]))
+agent.call_state["rings"] = 1
+check("retry: all five live retry lines match after a ring", all(agent.asks_retry_after_ring(l) for l in LIVE_RETRIES))
+check("retry: a 'no' leaves it to the model", not agent.asks_retry_after_ring("no, don't try again, just take a message"))
+check("retry: an unrelated line doesn't match", not agent.asks_retry_after_ring("it's about our future clients"))
+agent.call_state["family"] = True
+check("retry: family keeps its own re-ring flow", not agent.asks_retry_after_ring(LIVE_RETRIES[0]))
+agent.call_state["family"] = False
+
+script()  # no model streams: any main-model request would fail the turn
+agent.call_state["speech_lang"] = "english"
+said = agent.handle_turn(LIVE_RETRIES[4])
+check("retry: nothing saved -> 'Should I take a message' line, no model request",
+      said == agent.RETRY_LINES["not_saved"]["english"] and not model_requests
+      and "retry after ring: not_saved" in events("fixed_line"))
+agent.call_state["tools_used"].append("take_message")
+said = agent.handle_turn(LIVE_RETRIES[3])
+check("retry: message saved -> 'already saved' line, no new save",
+      said == agent.RETRY_LINES["saved"]["english"] and not model_requests
+      and agent.call_state["tools_used"].count("take_message") == 1)
+check("retry: lines are in the cache plan", agent.RETRY_LINES["saved"]["hinglish"] in agent.all_fixed_lines()["hinglish"])
+
+print("timing split: upload / download delay (2026-12-03)")
+srv_src = open("server.py", encoding="utf-8").read()
+check("server: heard event carries srv_ms + read_ms, say events carry srv_ms",
+      '"srv_ms": int((time.time() - started) * 1000), "read_ms": read_ms' in srv_src
+      and 'emit({"type": "say", "text": line, "srv_ms"' in srv_src)
+check("page: sends to_send / to_headers / to_heard / heard_srv / read_ms / say_srv with client_timing",
+      all(k in page for k in ("to_send:", "turnClock.to_headers", "to_heard:", "heard_srv:", "read_ms:", "turnClock.say_srv", "...turnClock")))
+client = server.app.test_client()
+client.post("/start", json={})
+client.post("/client_timing", json={"to_reply_text": 9000, "to_first_sound": 9800, "to_send": 420, "to_headers": 2600,
+                                    "to_heard": 3600, "heard_srv": 1000, "read_ms": 30, "say_srv": 6000, "junk": 5})
+ct = json.loads(events("client_timing")[-1])
+client.post("/hangup")
+check("client_timing keeps the new fields, drops unknown ones", ct.get("to_send") == 420 and ct.get("say_srv") == 6000 and "junk" not in ct)
+import ast as _ast  # show.py replays a call on import: load just client_split
+_src = open("show.py", encoding="utf-8").read()
+_fn = next(n for n in _ast.parse(_src).body if isinstance(n, _ast.FunctionDef) and n.name == "client_split")
+_ns = {}
+exec(_ast.get_source_segment(_src, _fn), _ns)
+show = type("show", (), {"client_split": staticmethod(_ns["client_split"])})
+split = show.client_split(ct)
+check("show: upload = 3600 - 420 - 1000 = 2180 ms; download delay = (9000-6000)-(3600-1000) = 400 ms; text to sound 800 ms",
+      "upload 2180 ms" in split and "download delay 400 ms" in split and "text to sound 800 ms" in split)
+check("show: old turns without the split print nothing extra", show.client_split({"to_reply_text": 1, "to_first_sound": 2}) is None)
 
 print(f"\n{sum(results)}/{len(results)} checks passed")
 sys.exit(0 if all(results) else 1)

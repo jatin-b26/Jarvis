@@ -1570,7 +1570,7 @@ def all_fixed_lines():
     lines = {"english": set(), "hinglish": {OPENER} | {o["hinglish"] for o in FAMILY_OPENERS.values()}}  # openers: Hinglish
     tables = [LEAK_FALLBACK_LINES, CLOSING_LINES, FOLLOW_UP_LINES, {"x": LINES_NOTE_SAVED}, {"x": LINES_NOTE_NOT_SAVED},
               {"x": DECLINE_LINES}, FAMILY_RING_LINES, {"x": CONNECTED_LINES}, {"x": ADDED_LINES}, {"x": DUPLICATE_LINES},
-              {"x": OFFER_FALLBACK_LINES}, {"x": REASON_AGAIN_LINES}] + [REFUSAL_LINES]
+              {"x": OFFER_FALLBACK_LINES}, {"x": REASON_AGAIN_LINES}] + [REFUSAL_LINES, RETRY_LINES]
     for table in tables:
         for entry in table.values():
             for lang in ("english", "hinglish"):
@@ -1645,6 +1645,28 @@ REFUSAL_LINES = {
     "family_tried": {"english": "I've already tried him twice. Should I take a message?",
                      "hinglish": "Unhe do baar try kar liya hai. Koi message de doon?"},
 }
+# The caller asks for another try after a ring (non-family). Code answers, no model request: in 19 of 21 eval turns
+# and in live calls #15/#16 (2026-12-03) the model skipped try_reach_owner (so its lock never ran) and offered or saved
+# a message without saying he'd been tried. Jatin's wording, 2026-12-03. No gendered word.
+RETRY_LINES = {
+    "not_saved": {"english": "I tried him just now, but he couldn't take the call. Should I take a message for him?",
+                  "hinglish": "Maine abhi unhe try kiya tha, par woh call nahi le paaye. Unke liye message chhod doon?"},
+    "saved": {"english": "I tried him just now, but he couldn't take the call. I've already saved your message for him.",
+              "hinglish": "Maine abhi unhe try kiya tha, par woh call nahi le paaye. Aapka message save ho gaya hai."},
+}
+
+
+def asks_retry_after_ring(caller_line):
+    """A non-family caller asking for another try after Jatin was already rung on this call. A "no" word
+    ("no, don't try again") leaves the turn to the model. Keyword match: a heuristic, not a guarantee."""
+    if call_state["family"] or call_state["rings"] < 1 or call_state["connected"]:
+        return False
+    said = (caller_line or "").lower().replace("’", "'")
+    if not EXPLICIT_RING_REQUEST.search(said):
+        return False
+    return not set(re.findall(r"[a-z']+", said)) & NO_WORDS
+
+
 # #1625: "Could you tell me what it's about first?" on two turns in a row sounded stuck. If code said it on the
 # previous turn, it says this instead (Jatin's wording, 2026-11-26); the turn after, the usual line again.
 REASON_AGAIN_LINES = {"english": "Just tell me what the call's about?",
@@ -1696,47 +1718,33 @@ HEARD_CLAIMS = (" They've heard it confirmed.", " They've heard it's already wit
 # twice in a row, never on two turns in a row, and skipped at random about a third of the time. With a filler due on
 # most turns that plays one on about 40% of them (after a skip: 2/3; after a filler: 0). No word the model often starts
 # a reply with (Jatin: "Got it... Got it, Rahul", "Theek hai... Theek hai Rohit"); run_evals counts any that slip.
-FILLER_LINES = {"english": ["Hmm...", "One second...", "Right...", "Alright...", "Let me see..."],
-                "hinglish": ["Achha...", "Hmm...", "Ek second...", "Ek minute..."]}
-FILLER_SKIP_SHARE = 1 / 3
+# 2026-12-03 (live calls #15/#16: "Hmm... Right... Hmm... Right..." on one turn sounded unpolished; Jatin): short
+# sounds only, no "working" phrases ("One second...", "Let me see..." sounded bad). Never one of the last two played on
+# the call. No cap per turn: they keep coming while the caller waits (silence sounds like a dropped line); the fix for
+# too many is latency, not a cap (Jatin). "Okay..." and "Theek hai..." kept on purpose (Jatin, 2026-12-03) although they
+# start 7% and 36% of Jarvis's own lines (#1571+): "Theek hai... Theek hai, main bata dungi" is accepted.
+FILLER_LINES = {"english": ["Hmm...", "Right...", "Alright...", "Okay..."],
+                "hinglish": ["Achha...", "Hmm...", "Haan...", "Theek hai..."]}
 filler_random = random.Random()  # tests seed or replace it
 
 
-# Fillers by situation (Jatin, 2026-11-26): "Let me see..." before "Okay, take care" sounded wrong. Code picks the
-# group from what it knows the moment the filler fires (Jarvis's last line and the caller's line); never the judge,
-# which may not have answered within 2 s. First match wins:
-#   1. Jarvis just asked "anything else?" (a follow-up line)          -> no filler (they're almost always saying bye)
-#   2. the caller asked to be put through, or said yes to an offer      -> working
-#   3. the caller asked Jarvis something                                -> working
-#   4. the caller answered a question / 5. anything else                -> acknowledgement
-FILLER_GROUPS = {"ack": {"english": ["Hmm...", "Right...", "Alright..."], "hinglish": ["Achha...", "Hmm..."]},
-                 "working": {"english": ["One second...", "Let me see..."], "hinglish": ["Ek second...", "Ek minute..."]}}
+# No filler right after "anything else?" (a follow-up line): they're almost always saying bye (Jatin, 2026-11-26).
+# The "working" group was removed on 2026-12-03 (see FILLER_LINES).
 # Shared with run_evals.bad_rings: the caller explicitly asking to be put through or tried.
 EXPLICIT_RING_REQUEST = re.compile(
     r"\b(connect me|put me through|try him|try again|ring him|call him|try (jatin|karo|kar lo|kar do|kijiye)|"
+    r"try (calling|ringing|reaching) (him|jatin)|call jatin|ring jatin|"
     r"connect (karo|kar do|kijiye)|baat karwa|phone pe lao)\b", re.I)
-YES_WORDS = {"haan", "han", "haa", "ha", "yes", "yeah", "yep", "ok", "okay", "sure", "theek", "thik", "try", "please", "ji",
-             "karo", "kijiye", "go"}
 NO_WORDS = {"no", "nahi", "nahin", "nah", "mat", "don't", "dont", "not", "rehne"}
-QUESTION_WORDS = {"what", "where", "when", "who", "why", "how", "can", "is", "are", "kya", "kab", "kahan", "kaun", "kyun",
-                  "kyon", "kaise"}
 
 
 def filler_kind(last_jarvis, caller_line):
-    """"none", "working" or "ack" for a filler, from Jarvis's last line and the caller's line (rules above)."""
+    """"none" right after a follow-up line ("anything else?"), else "ack"."""
     last = (last_jarvis or "").strip()
-    if last in {pick_line(lines, lang) for lines in FOLLOW_UP_LINES.values() for lang in ("english", "hinglish")} \
-            or last in {lines[k] for lines in FOLLOW_UP_LINES.values() for k in lines}:
+    follow_ups = {pick_line(lines, lang) for lines in FOLLOW_UP_LINES.values() for lang in ("english", "hinglish")}
+    follow_ups |= {lines[k] for lines in FOLLOW_UP_LINES.values() for k in lines}
+    if last in follow_ups:
         return "none"
-    said = (caller_line or "").lower().replace("’", "'")
-    words = re.findall(r"[a-z']+", said)
-    if EXPLICIT_RING_REQUEST.search(said):
-        return "working"
-    offered = any(offers_ring(s) for s in split_sentences(last + " ")[0] or [last])
-    if offered and words and set(words) & YES_WORDS and not set(words) & NO_WORDS:
-        return "working"
-    if said.rstrip().endswith("?") or (words and words[0] in QUESTION_WORDS):
-        return "working"
     return "ack"
 
 
@@ -1751,33 +1759,27 @@ def last_lines():
 
 
 def pick_filler(state, lang, turn, rng, kind="ack"):
-    """The filler to play on this turn, or None (a skip, or "none" for the situation). Updates state
-    (last_filler, last_filler_turn, last_filler_at). Shared by the live server (next_filler) and run_evals'
-    simulation. The page may ask again on the same slow turn (re-arm until a real sentence arrives): a
-    same-turn ask always gets a different line, never the random skip."""
+    """The filler to play now, or None. turn = this turn's key (the page's reply id live, the turn number in
+    run_evals' simulation). Never one of the last two played on the call.
+    Updates state (filler_turn, filler_count, recent_fillers)."""
     if kind == "none":
         return None
-    last_turn = state.get("last_filler_turn")
-    same_turn = last_turn == turn
-    if not same_turn:
-        # No filler on the previous turn unless the last one is already >3 s old (a long turn just
-        # ended: covering this wait beats the old always-skip). First filler of a turn only skips.
-        last_at = state.get("last_filler_at") or 0
-        if last_turn is not None and turn - last_turn == 1 and time.time() - last_at < 3.0:
-            return None
-        if rng.random() < FILLER_SKIP_SHARE:
-            return None
-    group = FILLER_GROUPS[kind]["hinglish" if lang == "hinglish" else "english"]
-    options = [o for o in group if o != state.get("last_filler")] or group
+    count = state.get("filler_count", 0) if state.get("filler_turn") == turn else 0
+    group = FILLER_LINES["hinglish" if lang == "hinglish" else "english"]
+    recent = state.get("recent_fillers") or []
+    options = [o for o in group if o not in recent[-2:]] or [o for o in group if o not in recent[-1:]] or group
     choice = rng.choice(options)
-    state["last_filler"], state["last_filler_turn"], state["last_filler_at"] = choice, turn, time.time()
+    state["filler_turn"], state["filler_count"] = turn, count + 1
+    state["recent_fillers"] = (recent + [choice])[-2:]
     return choice
 
 
-def next_filler(lang):
-    """(filler or None, situation). Called only when the page asks (a slow turn)."""
+def next_filler(lang, turn_key=None):
+    """(filler or None, situation). Called only when the page asks (a slow turn), after server.py has waited for
+    this turn's words. turn_key = the page's reply id (falls back to the turn number)."""
     kind = filler_kind(*last_lines())
-    return pick_filler(call_state, lang, call_state.get("turns", 0), filler_random, kind), kind
+    key = turn_key if turn_key is not None else call_state.get("turns", 0)
+    return pick_filler(call_state, lang, key, filler_random, kind), kind
 
 # Two versions of the line: Jarvis only says "I've noted it" if the note really saved.
 LINES_NOTE_SAVED = {
@@ -2258,11 +2260,16 @@ def handle_turn(user_text, sink=None, reply_id=None):
     messages.append({"role": "user", "content": user_text})
     record("caller_said", user_text)
     call_state["turns"] += 1
+    call_state["caller_line_for"] = reply_id  # /filler waits for this: the filler is picked after the words are known
     call_state["timing"] = new_timing()
     if CODE_LANGUAGE:
         set_code_language(user_text)
     start_judge(messages)   # in the background, alongside the model
-    reply = run_agent(messages)
+    if asks_retry_after_ring(user_text):
+        key = "saved" if "take_message" in call_state["tools_used"] else "not_saved"
+        reply = say_fixed_line(messages, RETRY_LINES, key, "retry after ring")
+    else:
+        reply = run_agent(messages)
     current_verdict()       # make sure it's applied before the turn ends (voice, next turn's facts)
     if call_state["verbose"]:
         print("Jarvis:", reply)

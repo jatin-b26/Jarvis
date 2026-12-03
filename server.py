@@ -204,16 +204,38 @@ def caller_ids():
 
 @app.get("/filler")
 def filler():
-    """The page asks for this when no audio has started 1.5 s after the caller let go (once per turn, never on a
-    fast turn: the page decides). A short cached line in the call's language, picked by situation (agent.next_filler:
-    none after "anything else?", "working" after a ring request/yes/question, else an acknowledgement).
+    """The page asks for this when no audio has started FILLER_AFTER_MS after the caller let go, and again every
+    2.5 s while still nothing (no cap: fewer must come from latency). ?reply=<page reply id>. A short
+    cached sound in the call's language (agent.next_filler: none after "anything else?"). Waits for this turn's words
+    first; none during a ring, after an empty press, or once the reply has started.
     Never synthesised live (a filler must be instant) and never put in the model's history. No lock: read + log."""
     headers = {"X-Sample-Rate": str(voice.PCM_RATE), "Cache-Control": "no-store"}
     if not active["call"]:
         return Response(b"", mimetype="audio/pcm", headers=headers)
+    reply_id = request.args.get("reply")
+    kind = None
+    if reply_id:
+        # Pick only once this turn's words are known (live #15/#16: picked before transcription finished, the
+        # filler came from the previous turn's context). The wait covers upload + transcription.
+        deadline = time.time() + FILLER_WAIT_S
+        while agent.call_state.get("caller_line_for") != reply_id and time.time() < deadline:
+            reply = agent.call_state.get("reply") or {}
+            if reply.get("id") == reply_id and reply.get("said"):
+                break  # "didn't catch that" (no caller turn) or a fast line already said
+            time.sleep(0.05)
+        reply = agent.call_state.get("reply") or {}
+        if agent.call_state.get("caller_line_for") != reply_id:
+            kind = "no_turn"      # empty press / not transcribed in time: no filler
+        elif reply.get("said"):
+            kind = "reply_started"
+        elif agent.call_state.get("rang_on_turn") == agent.call_state.get("turns"):
+            kind = "ring"         # the hold line covers a ring: no filler over it or the decline line
     lang = agent.call_state.get("speech_lang") or agent.call_state.get("lang") or "hinglish"
-    line, kind = agent.next_filler(lang)
-    if line is None:  # skipped (the situation, random, or one played on the previous turn): silence, the reply follows
+    if kind is None:
+        line, kind = agent.next_filler(lang, reply_id)
+    else:
+        line = None
+    if line is None:  # skipped (the situation, the per-turn cap, a ring, no turn yet): silence, the reply follows
         db.log(agent.call_state.get("call_id"), "filler_skipped",
                json.dumps({"turn": agent.call_state.get("turns", 0), "kind": kind}))
         return Response(b"", mimetype="audio/pcm", headers=headers)
@@ -228,7 +250,12 @@ def client_timing():
     """The page's own clock (2026-11-25): from releasing the talk button to the reply text arriving, and to
     the first sound playing. The server's "waited" can't see upload or playback; this can. (No lock: log only.)"""
     body = request.get_json(silent=True) or {}
-    fields = {k: int(body[k]) for k in ("to_reply_text", "to_first_sound") if isinstance(body.get(k), (int, float))}
+    # 2026-12-03, split of the untimed 2-3 s: to_send (release -> clip sent: the 0.4 s tail + encoding), to_headers
+    # (-> response headers), to_heard (-> transcript arrived) with heard_srv/read_ms (server ms since the request
+    # arrived / spent receiving the body), say_srv (server ms at the first line). Upload = to_heard - to_send - heard_srv;
+    # download delay = (to_reply_text - say_srv) - (to_heard - heard_srv).
+    keys = ("to_reply_text", "to_first_sound", "to_send", "to_headers", "to_heard", "heard_srv", "read_ms", "say_srv")
+    fields = {k: int(body[k]) for k in keys if isinstance(body.get(k), (int, float))}
     if fields and agent.call_state.get("call_id"):
         db.log(agent.call_state["call_id"], "client_timing", json.dumps({"turn": agent.call_state.get("turns", 0), **fields}))
     return jsonify(ok=True)
@@ -251,6 +278,7 @@ def turn():
     return locked_turn(work, "Say something first.")
 
 
+FILLER_WAIT_S = 3.0  # /filler waits at most this long for the caller's words (upload + transcription)
 DIDNT_CATCH = "Sorry, I didn't catch that. Can you say it again?"
 
 
@@ -261,6 +289,7 @@ def turn_audio():
     started = time.time()  # "caller waited" runs from here (they've stopped talking) to first audio
     clip = request.files.get("audio")
     audio = clip.read() if clip is not None else None
+    read_ms = int((time.time() - started) * 1000)  # receiving the clip's body (a buffering proxy makes this ~0)
     filename, mimetype = (clip.filename or "turn.webm", clip.mimetype or "audio/webm") if clip is not None else (None, None)
     reply_id = request.form.get("reply_id")
     try:  # the clip's length, measured by the page (press -> release + tail): over 30 s goes to Scribe
@@ -289,7 +318,7 @@ def turn_audio():
             return dict(heard=None, reply=DIDNT_CATCH, ended=False,
                         **({} if streaming else spoken(DIDNT_CATCH, started)))  # in the call's voice
         agent.record("stt", f"{engine} {ms}ms{fallback}")
-        emit({"type": "heard", "text": text})
+        emit({"type": "heard", "text": text, "srv_ms": int((time.time() - started) * 1000), "read_ms": read_ms})
         # The model and the page get the transcript as is: Sarvam's is Roman already (no display rewrite).
         reply = run_turn(text, started, stt_ms=ms, emit=emit, streaming=streaming, reply_id=reply_id)
         return dict(heard=text, **reply)
@@ -369,7 +398,9 @@ def say_sink(emit, started):
     """Each line the agent clears to speak becomes a "say" event with its own speech URL, so the page
     starts fetching (and ElevenLabs starts rendering) it while the model writes the next one."""
     def sink(line):
-        emit({"type": "say", "text": line, **spoken(line, started)})
+        # srv_ms: server time since the request arrived. The page compares it with its own clock to split
+        # upload from download delay (2026-12-03: 2-3 s per turn on the VPS that nothing measured).
+        emit({"type": "say", "text": line, "srv_ms": int((time.time() - started) * 1000), **spoken(line, started)})
     return sink
 
 
@@ -511,6 +542,7 @@ def ring_owner(briefing):
     """agent.ask_owner calls this from inside a turn (or /start, for family). Rings the page's phone
     panel and waits for a click, at most RING_SECONDS. Returns "yes", "no", or "" for no answer."""
     hold = {"audio_url": None}
+    agent.call_state["rang_on_turn"] = agent.call_state.get("turns")  # /filler stays quiet for the rest of this turn
     if not agent.call_state["family"] or agent.call_state["rings"] >= 1:
         # A family call's FIRST ring happens before Jarvis has said anything, like a normal phone: no hold line
         # there. Its re-ring (asked for mid-call) gets one, like any ring during a conversation.

@@ -195,6 +195,7 @@ let queued = 0;                 // lines queued but not fully scheduled yet
 let generation = 0;             // bumped by stopAudio: older lines stop scheduling
 let current = null;             // the reply the caller is hearing: {id, items, pending, cut}
 let releasedAt = null, replyAt = null;   // the page's own clock for one spoken turn (sent to /client_timing)
+let fillerPlaying = null;   // the filler last scheduled: {gain, sources, end}; faded out when the reply's audio arrives
 let turnClock = {};   // the same turn split up (2026-12-03): sent, headers, transcript, server clock (see server.client_timing)
 
 function ctx() {
@@ -210,20 +211,33 @@ function newReply() {
 
 // Queue one line. item (or null for the hold line) records when its audio starts and ends, so a barge-in
 // can tell the server how many lines the caller heard. Returns what the speech response said (outage etc.).
-function queueLine(url, item) {
+function queueLine(url, item, filler = false) {
   const gen = generation;
   const controller = new AbortController();
   downloads.push(controller);
   queued += 1;
   const response = fetch(url, { signal: controller.signal });   // speech starts rendering now
-  const job = chain.then(() => (gen === generation ? schedule(response, item, gen) : {}))
+  const job = chain.then(() => (gen === generation ? schedule(response, item, gen, filler) : {}))
                    .catch(() => ({ failed: gen === generation }))
                    .finally(() => { if (gen === generation) queued -= 1; });
   chain = job.then(() => {}, () => {});
   return job;
 }
 
-async function schedule(responsePromise, item, gen) {
+// A filler still playing when the reply's first audio is ready fades out over ~0.1 s and the reply starts at once
+// (2026-12-03: the reply used to wait for the whole filler, 0.5-1 s). Only if the filler is the last thing scheduled:
+// the hold line and real lines are never cut.
+function cutFiller(audio) {
+  const f = fillerPlaying;
+  fillerPlaying = null;
+  if (!f || f.end <= audio.currentTime || playhead > f.end + 0.001) return;
+  const stopAt = audio.currentTime + 0.12;
+  f.gain.gain.setTargetAtTime(0, audio.currentTime, 0.03);
+  for (const source of f.sources) { try { source.stop(stopAt); } catch (error) {} }
+  playhead = stopAt;
+}
+
+async function schedule(responsePromise, item, gen, filler = false) {
   const response = await responsePromise;
   const rate = Number(response.headers.get("X-Sample-Rate") || 24000);
   const info = { ended: response.headers.get("X-Call-Ended") === "1",
@@ -233,6 +247,12 @@ async function schedule(responsePromise, item, gen) {
   const audio = ctx();
   const reader = response.body.getReader();
   let carry = new Uint8Array(0);
+  let gain = null;
+  if (filler) {
+    gain = audio.createGain();
+    gain.connect(audio.destination);
+    fillerPlaying = { gain, sources: [], end: playhead };
+  }
   for (;;) {
     const { done, value } = await reader.read();
     if (done || gen !== generation) break;
@@ -247,7 +267,8 @@ async function schedule(responsePromise, item, gen) {
     for (let i = 0; i < whole / 2; i++) channel[i] = view.getInt16(i * 2, true) / 32768;
     const source = audio.createBufferSource();
     source.buffer = buffer;
-    source.connect(audio.destination);
+    source.connect(gain || audio.destination);
+    if (item && item.startAt === null) cutFiller(audio);
     const at = Math.max(playhead, audio.currentTime + 0.05);
     if (item && item.startAt === null) item.startAt = at;
     if (item && releasedAt !== null && replyAt !== null) {   // first sound of a spoken turn's reply
@@ -259,6 +280,7 @@ async function schedule(responsePromise, item, gen) {
     sources.push(source);
     playhead = at + buffer.duration;
     if (item) item.endAt = playhead;
+    if (filler && fillerPlaying && fillerPlaying.gain === gain) { fillerPlaying.sources.push(source); fillerPlaying.end = playhead; }
   }
   if (item && gen === generation) item.complete = true;
   return info;
@@ -280,6 +302,7 @@ function stopAudio() {
   clearTimeout(fillerTimer);
   for (const source of sources) { try { source.stop(); } catch (error) {} }
   sources = [];
+  fillerPlaying = null;
   downloads.forEach((controller) => controller.abort());
   downloads = [];
   chain = Promise.resolve();
@@ -437,7 +460,7 @@ function armFiller(reply, since) {
     reply === current && reply.pending && !reply.cut && reply.items.length === 0 && !callOver;
   const attempt = () => {
     if (!stillWaiting()) return;
-    queueLine("filler?reply=" + encodeURIComponent(reply.id), null).finally(() => {
+    queueLine("filler?reply=" + encodeURIComponent(reply.id), null, true).finally(() => {
       if (stillWaiting()) fillerTimer = setTimeout(attempt, FILLER_REPEAT_MS);
     });
   };

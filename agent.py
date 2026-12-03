@@ -184,7 +184,9 @@ def log_usage(model, response):
         return  # no usage info: skip logging rather than crash the call
     details = getattr(usage, "prompt_tokens_details", None)
     cached = getattr(details, "cached_tokens", None) or 0  # part of "in" served from Groq's cache
-    record("usage", f"model={model} in={usage.prompt_tokens} cached={cached} out={usage.completion_tokens}")
+    tier = getattr(response, "service_tier", None)  # which tier OpenAI actually served (it can fall back to default)
+    record("usage", f"model={model} in={usage.prompt_tokens} cached={cached} out={usage.completion_tokens}"
+                    + (f" tier={tier}" if tier and tier != "default" else ""))
 
 
 # HTTP errors that retrying won't fix, and the event name the replay shows for each.
@@ -203,6 +205,11 @@ CODE_LANGUAGE = os.getenv("JARVIS_CODE_LANGUAGE") == "1"
 
 MAIN_OPTIONS = ({"reasoning_effort": os.getenv("JARVIS_REASONING")}
                 if os.getenv("JARVIS_REASONING") and MAIN_PROVIDER in ("openai", "groq") else {})
+# OpenAI's Fast tier ("fast" = "priority"), main model only (2026-12-03). Same model and reasoning, served faster:
+# measured 47 -> 90 tokens/s, 3.6 -> 1.7 s per request (median, 10 requests each, call 16's opening line), ~1.8x the
+# price. The judge stays on the default tier (it waits on nothing in the live path). Unset = default tier.
+if os.getenv("JARVIS_SERVICE_TIER") and MAIN_PROVIDER == "openai":
+    MAIN_OPTIONS["service_tier"] = os.getenv("JARVIS_SERVICE_TIER")
 
 
 BILLING_SIGNS = ("insufficient_quota", "no credits remaining", "exceeded your current quota")
@@ -565,10 +572,21 @@ def state_hint():
     if call_state["reason_known"]:
         # Safe to use a turn late: reason_known only accumulates, so if it was true last turn it's true now.
         notes.append("Don't ask what it's about again.")
+    if call_state.get("wants_by_code_turn") == call_state["turns"] and not call_state["family"]:
+        notes.append(wants_jatin_note())
     # (The "you don't know what it's about yet, don't offer" note is gone: a turn late, it would say
     # "you don't know" on exactly the turn the caller gives the reason. That steering now lives in
     # caller_wants_jatin's result, which waits for this turn's verdict.)
     return " ".join(notes)
+
+
+def wants_jatin_note():
+    """The per-turn note when code set the "wants Jatin" flag (Jatin's approved wording, 2026-12-03). Same Hinglish
+    shape as caller_wants_jatin's result, only for a Hinglish caller (#932, #1000)."""
+    hinglish = ' (in Hinglish: "call karne ka try")' if call_state.get("lang") == "hinglish" else ""
+    return ("Treat this as a request for Jatin. If you know their name and what it's about: if they asked you to call "
+            f"him, use try_reach_owner; otherwise offer to try calling him (no promise he'll answer){hinglish} or to take "
+            "a message. If either is missing, ask for it first and don't offer yet.")
 
 
 # ---------- tools (the real functions) ----------
@@ -734,7 +752,7 @@ def family_reach_owner():
         call_state["outcome"] = "connected"
         return "Jatin ACCEPTED. They've heard they're being connected."  # code says CONNECTED_LINES
     call_state["decline_due"] = f"family_{call_state['last_ring']}"  # code says FAMILY_RING_LINES[...]
-    return "Not connected. They have heard that and been offered a message. Save nothing until they answer."
+    return DECLINE_HEARD_RESULT
 
 
 def try_reach_owner(caller_name="", reason="", no_reason_given=False):
@@ -773,7 +791,7 @@ def try_reach_owner(caller_name="", reason="", no_reason_given=False):
     # Code says the decline line (DECLINE_LINES) right after this batch: no model request. Live call 2026-11-25:
     # the model skipped "he couldn't take it" and went straight to "message chhod doon?".
     call_state["decline_due"] = True
-    return "Not connected. They have heard that and been offered a message. Save nothing until they answer."
+    return DECLINE_HEARD_RESULT
 
 
 END_KINDS = ("done", "spam", "abuse")
@@ -1372,6 +1390,8 @@ def barge_in(reply_id, heard):
         reply["heard"] = heard
         reply["cancel"].set()
         _trim_to_heard(call_state["messages"], reply)
+        if set(reply["said"][heard:]) & decline_lines():
+            set_decline_result(heard=False)
         record("barge_in", json.dumps({"turn": call_state.get("turns", 0), "heard": reply["said"][:heard],
                                        "cut": reply["said"][heard:]}))
         stream = reply["stream"]
@@ -1381,6 +1401,26 @@ def barge_in(reply_id, heard):
         except Exception:
             pass
     return {"applied": True, "heard": heard}
+
+
+def cut_lines():
+    """The lines of the last reply a barge-in cut before the caller heard them ([] if none)."""
+    reply = call_state.get("reply")
+    if not reply or reply.get("heard") is None:
+        return []
+    return list(reply["said"][reply["heard"]:])
+
+
+def repeat_cut_lines(lines):
+    """An empty press cut these lines (live call #15: a 1.4 s press with no words cut the decline line, and the
+    caller never learned Jatin had declined). Say them again instead of "didn't catch that"; the history and the
+    ring result then match what was heard."""
+    for line in lines:
+        say_line(line)
+    if set(lines) & decline_lines():
+        set_decline_result(heard=True)
+    record("fixed_line", "repeat after an empty press: " + " | ".join(lines)[:200])
+    return " ".join(lines)
 
 
 def say_line(line):
@@ -1626,8 +1666,25 @@ DECLINE_LINES = {
     "hinglish": "Jatin abhi call nahi le paaye. Unke liye message chhod doon?",
 }
 
+DECLINE_HEARD_RESULT = "Not connected. They have heard that and been offered a message. Save nothing until they answer."
 DECLINE_UNHEARD_RESULT = ("Not connected. Tell them he couldn't take it right now, then offer to take a message "
                           "for him. Save nothing until they answer.")
+
+
+def decline_lines():
+    """Every decline line code can say after a failed ring (normal and family, both languages, both voices)."""
+    tables = [DECLINE_LINES] + list(FAMILY_RING_LINES.values())
+    return {line for table in tables for line in table.values()}
+
+
+def set_decline_result(heard):
+    """Point the latest ring result at what the caller really heard of the decline line. Live call #15 (2026-12-03):
+    they talked over it AFTER it was sent, the line left the history but the result still said "They have heard
+    that", and the model never told them Jatin had declined."""
+    for m in reversed(call_state["messages"]):
+        if isinstance(m, dict) and m.get("role") == "tool" and m.get("content", "").startswith("Not connected."):
+            m["content"] = DECLINE_HEARD_RESULT if heard else DECLINE_UNHEARD_RESULT
+            return
 
 # After a refused ring (Jatin's wording, 2026-11-25). No gendered word: the same line for any voice.
 REFUSAL_LINES = {
@@ -1654,6 +1711,26 @@ RETRY_LINES = {
     "saved": {"english": "I tried him just now, but he couldn't take the call. I've already saved your message for him.",
               "hinglish": "Maine abhi unhe try kiya tha, par woh call nahi le paaye. Aapka message save ho gaya hai."},
 }
+
+
+# The caller asking for Jatin in words code can see (2026-12-03, latency): code sets the "wants Jatin" flag before the
+# model runs, so the model's FIRST request has the ring tool and the instruction (wants_jatin_note()), instead of a
+# caller_wants_jatin request first and the answer second (#16 turn 1: 7.7 s + 3.8 s). caller_wants_jatin stays for
+# wordings this misses. The flag only puts the ring tool on the menu: the ring still needs the judge's agreement
+# (an explicit request or a yes to an offer), a reason, one ring per call, and Jatin's yes.
+WANTS_JATIN_WORDS = re.compile(
+    r"\b((talk|speak) (to|with) jatin|jatin se baat|is jatin (there|around|available)|jatin hai kya|"
+    r"put (jatin|him) on( the (phone|line))?)\b", re.I)
+
+
+def wants_jatin_from_words(caller_line):
+    """True if code should set the "wants Jatin" flag from this line (non-family, not set yet, no "no" word)."""
+    if call_state["family"] or call_state["wants_jatin_turn"] is not None:
+        return False
+    said = (caller_line or "").lower().replace("’", "'")
+    if not (EXPLICIT_RING_REQUEST.search(said) or WANTS_JATIN_WORDS.search(said)):
+        return False
+    return not set(re.findall(r"[a-z']+", said)) & NO_WORDS
 
 
 def asks_retry_after_ring(caller_line):
@@ -2168,6 +2245,7 @@ def reset_state(caller_id, is_family, caller_queue, owner_queue, verbose):
         "ended": False,
         "turns": 0,
         "wants_jatin_turn": None,
+        "wants_by_code_turn": None,  # the turn code set wants_jatin_turn from their words (wants_jatin_note() that turn)
         "caller_agreed": False,
         "reason_known": False,
         "rings": 0,
@@ -2264,6 +2342,10 @@ def handle_turn(user_text, sink=None, reply_id=None):
     call_state["timing"] = new_timing()
     if CODE_LANGUAGE:
         set_code_language(user_text)
+    if wants_jatin_from_words(user_text):  # before the judge: its "agreed" is only read once the flag is set
+        call_state["wants_jatin_turn"] = call_state["turns"]
+        call_state["wants_by_code_turn"] = call_state["turns"]
+        record("wants_jatin", "from their words (code)")
     start_judge(messages)   # in the background, alongside the model
     if asks_retry_after_ring(user_text):
         key = "saved" if "take_message" in call_state["tools_used"] else "not_saved"

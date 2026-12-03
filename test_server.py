@@ -860,6 +860,8 @@ _src = _inspect.getsource(agent)
 _notes = [agent.state_hint(), agent.LEAK_RETRY_NOTE]
 _notes += _re.findall(r'return \(?f?"((?:ERROR|Noted|Not connected|Jatin|Already|Message|Call ended)[^"]*)"', _src)
 _notes += _re.findall(r'"content": "([^"]*)"', _src)
+# Named results the pattern above can't see (2026-12-03), and the per-turn wants-Jatin note.
+_notes += [agent.DECLINE_HEARD_RESULT, agent.DECLINE_UNHEARD_RESULT, agent.wants_jatin_note()]
 THIRD_PERSON = _re.compile(r"\bthe caller\b|\bcaller's\b|\bthe user\b|\bthe assistant\b|\bthe model\b", _re.I)
 check(f"found the injected notes to audit ({len(_notes)})", len(_notes) >= 15)
 for note in _notes:

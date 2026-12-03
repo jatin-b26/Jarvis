@@ -579,7 +579,7 @@ def main():
     import datetime
     print(f"Run started {datetime.datetime.now():%Y-%m-%d %H:%M} | model {agent.MODEL} | "
           f"main {agent.MAIN_PROVIDER}:{agent.MODEL} | "
-          f"reasoning_effort {agent.MAIN_OPTIONS.get('reasoning_effort', 'none set')} | judge {agent.JUDGE_MODEL} | "
+          f"reasoning_effort {agent.MAIN_OPTIONS.get('reasoning_effort', 'none set')} | tier {agent.MAIN_OPTIONS.get('service_tier', 'default')} | judge {agent.JUDGE_MODEL} | "
           f"language by {'code' if agent.CODE_LANGUAGE else 'judge'} | grader {GRADER_MODEL}")
 
     with open("scenarios.json", encoding="utf-8") as f:

@@ -527,7 +527,8 @@ def menu(request):
 
 new_call()
 script(FakeStream([tool_chunk(0, "w1", "caller_wants_jatin", "{}")]), FakeStream([text_chunk("What's it about?")]))
-agent.handle_turn("can i talk to jatin please", sink=lambda line: None, reply_id="m1")
+# A wording code doesn't catch (2026-12-03: "talk to jatin" now sets the flag from code), so the tool path still runs.
+agent.handle_turn("can i get him on the line please", sink=lambda line: None, reply_id="m1")
 check("before caller_wants_jatin: no try_reach_owner on the menu; right after it (same turn): on it",
       "try_reach_owner" not in menu(model_requests[0]) and "caller_wants_jatin" in menu(model_requests[0])
       and "try_reach_owner" in menu(model_requests[1]))
@@ -538,7 +539,7 @@ new_call()
 agent.call_state["turns"] = 1
 script(FakeStream([tool_chunk(0, "x1", "try_reach_owner", '{"caller_name": "Neha", "reason": "website"}')]),
        FakeStream([text_chunk("Can I ask what it's about?")]))
-agent.handle_turn("hi this is neha, about the website, put me through", sink=lambda line: None, reply_id="m3")
+agent.handle_turn("hi this is neha, about the website, get him for me", sink=lambda line: None, reply_id="m3")
 check("not on the menu yet, called anyway (#884) -> refused with the caller_wants_jatin error, no ring",
       "try_reach_owner -> ERROR: use caller_wants_jatin first, then wait for their answer." in events("tool_result")
       and agent.call_state["rings"] == 0 and "try_reach_owner" not in menu(model_requests[0]))
@@ -1521,6 +1522,91 @@ check("retry: message saved -> 'already saved' line, no new save",
       said == agent.RETRY_LINES["saved"]["english"] and not model_requests
       and agent.call_state["tools_used"].count("take_message") == 1)
 check("retry: lines are in the cache plan", agent.RETRY_LINES["saved"]["hinglish"] in agent.all_fixed_lines()["hinglish"])
+
+check("page: a filler still playing fades out when the reply's first audio arrives (hold line never cut)",
+      "function cutFiller(audio)" in page and "if (item && item.startAt === null) cutFiller(audio);" in page
+      and "playhead > f.end + 0.001" in page and 'queueLine("filler?reply=" + encodeURIComponent(reply.id), null, true)' in page
+      and "fillerPlaying = null;" in page)
+
+print("call 15: decline line cut after it was sent; an empty press repeats it (2026-12-03)")
+DECLINE_EN = agent.DECLINE_LINES["english"]
+said = ring_turn("no")
+agent.barge_in("ring", 0)  # they pressed talk AFTER the line was sent, before hearing it
+tool_results = [m["content"] for m in agent.call_state["messages"] if isinstance(m, dict) and m.get("role") == "tool"]
+check("barge-in after the decline line was sent: result no longer says they heard it",
+      tool_results[-1] == agent.DECLINE_UNHEARD_RESULT and DECLINE_EN not in assistant_texts())
+check("cut_lines() names the decline line", agent.cut_lines() == [DECLINE_EN])
+# The empty press itself, through the real server path (no speech heard).
+client = server.app.test_client()
+client.post("/start", json={})
+said = ring_turn("no")
+agent.barge_in("ring", 0)
+real_t = voice.transcribe
+voice.transcribe = lambda data, name, mime, seconds=None: (voice.last_stt.update(engine="sarvam", why=None) or ("", 40))
+r = client.post("/turn_audio", data={"audio": (io.BytesIO(b"x"), "turn.webm", "audio/webm")}).get_json()
+voice.transcribe = real_t
+tool_results = [m["content"] for m in agent.call_state["messages"] if isinstance(m, dict) and m.get("role") == "tool"]
+check("empty press after the cut: the decline line is repeated, not 'didn't catch that'",
+      r["reply"] == DECLINE_EN and r["heard"] is None and assistant_texts()[-1] == DECLINE_EN)
+check("...and the ring result says they heard it again", tool_results[-1] == agent.DECLINE_HEARD_RESULT)
+check("logged as a repeat", any(e.startswith("repeat after an empty press: ") for e in events("fixed_line")))
+voice.transcribe = lambda data, name, mime, seconds=None: (voice.last_stt.update(engine="sarvam", why=None) or ("", 40))
+r = client.post("/turn_audio", data={"audio": (io.BytesIO(b"x"), "turn.webm", "audio/webm")}).get_json()
+voice.transcribe = real_t
+check("a second empty press with nothing cut: 'didn't catch that' as before", r["reply"] == server.DIDNT_CATCH)
+client.post("/hangup")
+
+print("wants Jatin from their words: one model request instead of two (2026-12-03)")
+CALL16 = "Hi, can you call Jatin right now? It's Rahul. I want to talk to him about something regarding our website."
+new_call()
+for line, want in ((CALL16, True), ("hi this is priya, can i speak to jatin", True), ("hello, jatin hai kya", True),
+                   ("mujhe jatin se baat karni hai", True), ("put jatin on the phone right now", True),
+                   ("connect me please", True), ("it's about the logo design for his website", False),
+                   ("no, I don't want to talk to jatin, just take a message", False)):
+    check(f"wants from words: {line[:45]!r} -> {want}", agent.wants_jatin_from_words(line) == want)
+agent.call_state["family"] = True
+check("wants from words: family keeps its own flow", not agent.wants_jatin_from_words(CALL16))
+agent.call_state["family"] = False
+agent.call_state["wants_jatin_turn"] = 1
+check("wants from words: already set -> no change", not agent.wants_jatin_from_words(CALL16))
+
+# Call 16, turn 1: name + reason + "can you call Jatin" -> the FIRST request has the ring tool and the note; it rings.
+agent.start_call(caller_id="", caller_lines=None, owner_answers=["no"], verbose=False)
+agent.call_state["speech_lang"] = "english"
+script(FakeStream([tool_chunk(0, "r", "try_reach_owner", '{"caller_name": "Rahul", "reason": "our website"}')]))
+JUDGE.update(agreed=True, reason=True)
+said = []
+agent.handle_turn(CALL16, sink=said.append, reply_id="w1")
+JUDGE.update(agreed=False)
+first = model_requests[0]
+check("call 16 turn 1: ONE model request, it rang, the decline line by code",
+      len(model_requests) == 1 and agent.call_state["rings"] == 1 and said[-1] == agent.DECLINE_LINES["english"])
+check("first request: ring tool on the menu, and the note in the per-turn hint",
+      "try_reach_owner" in [t["function"]["name"] for t in first["tools"]]
+      and "Treat this as a request for Jatin." in first["messages"][-1]["content"])
+check("logged: wants_jatin from their words", events("wants_jatin") == ["from their words (code)"])
+check("note is only on that turn", agent.call_state["wants_by_code_turn"] == 1)
+agent.call_state["turns"] = 2
+check("next turn: no note", "Treat this as a request" not in agent.state_hint())
+agent.call_state["turns"] = 1
+agent.call_state["lang"] = "hinglish"
+check("Hinglish caller: the note has the Hinglish shape", '(in Hinglish: "call karne ka try")' in agent.wants_jatin_note())
+agent.call_state["lang"] = "english"
+check("English caller: no Hindi words in the note", "Hinglish" not in agent.wants_jatin_note())
+# The leak guard compares spoken lines with the hint: ordinary offers and the decline line must pass.
+hint = agent.wants_jatin_note()
+for offer in ("Should I try calling him, or take a message for him?", "Do you want me to try calling him or take a message?",
+              "Kya main unhe call karne ka try karoon, ya message chhod doon?", agent.DECLINE_LINES["english"]):
+    check(f"leak guard passes {offer[:40]!r} against the note", agent.leak_check(offer, hint, "") is None)
+
+print("Fast tier for the main model (2026-12-03)")
+check("JARVIS_SERVICE_TIER goes into the main model's options only",
+      agent.MAIN_OPTIONS.get("service_tier") == (os.getenv("JARVIS_SERVICE_TIER") or None))
+new_call()
+agent.log_usage("gpt-5-mini", N(usage=N(prompt_tokens=100, completion_tokens=20, prompt_tokens_details=None), service_tier="priority"))
+agent.log_usage("gpt-5-mini", N(usage=N(prompt_tokens=100, completion_tokens=20, prompt_tokens_details=None), service_tier="default"))
+check("usage log names the tier OpenAI served (only when not default)",
+      events("usage")[-2].endswith(" tier=priority") and "tier=" not in events("usage")[-1])
 
 print("timing split: upload / download delay (2026-12-03)")
 srv_src = open("server.py", encoding="utf-8").read()

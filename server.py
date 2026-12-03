@@ -313,10 +313,14 @@ def turn_audio():
             # The model never sees it. The call carries on; nothing to save yet.
             why = "FAILED" if text is None else ("heard nothing" if not text else f"not speech: {text[:80]!r}")
             agent.record("stt", f"{engine} {ms}ms{fallback}, {why}")
+            cut = agent.cut_lines()  # read before begin_reply replaces the last reply
             agent.begin_reply(say_sink(emit, started) if streaming else None, reply_id)
-            agent.say_line(DIDNT_CATCH)  # history = what the caller heard
-            return dict(heard=None, reply=DIDNT_CATCH, ended=False,
-                        **({} if streaming else spoken(DIDNT_CATCH, started)))  # in the call's voice
+            if cut:  # the press cut Jarvis off and said nothing: repeat what was cut, not "didn't catch that"
+                line = agent.repeat_cut_lines(cut)
+            else:
+                line = agent.say_line(DIDNT_CATCH)  # history = what the caller heard
+            return dict(heard=None, reply=line, ended=False,
+                        **({} if streaming else spoken(line, started)))  # in the call's voice
         agent.record("stt", f"{engine} {ms}ms{fallback}")
         emit({"type": "heard", "text": text, "srv_ms": int((time.time() - started) * 1000), "read_ms": read_ms})
         # The model and the page get the transcript as is: Sarvam's is Roman already (no display rewrite).

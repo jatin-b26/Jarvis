@@ -1,3 +1,4 @@
+import re
 # Phase 3 tests: WhatsApp notes to the n8n webhook, against a local STUB webhook (never the real one).
 #   python test_notify.py
 import os
@@ -88,6 +89,10 @@ def events(call_id, kind):
     return [r["detail"] for r in db.replay(call_id) if r["kind"] == kind]
 
 
+def nid_for(call, kind, n):
+    return f"jarvis-{call}-{agent.call_state['stamp']}-{kind}-{n}"
+
+
 def new_call(caller_id=""):
     agent.start_call(caller_id=caller_id, caller_lines=None, owner_answers=[], verbose=False)
     return agent.call_state["call_id"]
@@ -97,7 +102,7 @@ print("success: the exact JSON shape, the secret header, logged notify_sent")
 call = new_call()
 received.clear()
 agent.take_message("Rahul called; please call him back about the VPS renewal.", "Rahul", "high")
-nid = f"jarvis-{call}-message-1"
+nid = nid_for(call, "message", 1)
 check("delivered once, status sent", wait_for(lambda: outbox(nid) and outbox(nid)["status"] == "sent") and len(received) == 1)
 body = received[0]["body"]
 check("shape: exactly the agreed keys", set(body) == {"note_id", "type", "call_id", "caller_name", "is_family", "urgency", "text", "summary"})
@@ -112,7 +117,7 @@ check("notify_sent logged", events(call, "notify_sent") == [f"{nid} (attempt 1)"
 agent.take_message("Rahul called; the invoice is ready.", caller_name="Rahul")
 agent.take_message("Also, the server bill went up this month.", caller_name="Rahul")
 check("next messages: counter goes on, urgency low by default", wait_for(lambda: len(received) == 3)
-      and [r["body"]["note_id"] for r in received[1:]] == [f"jarvis-{call}-message-2", f"jarvis-{call}-message-3"]
+      and [r["body"]["note_id"] for r in received[1:]] == [nid_for(call, "message", 2), nid_for(call, "message", 3)]
       and received[1]["body"]["urgency"] == "low" and received[1]["body"]["text"] == "Rahul called; the invoice is ready."
       and received[1]["body"]["summary"] == "📝 Rahul left a message: Rahul called; the invoice is ready.")
 
@@ -121,7 +126,7 @@ call = new_call()
 received.clear()
 script[:] = [(500, {"error": "boom"}, 0), (200, {"saved": True}, 0)]
 agent.take_message("Priya called; the invoice is late.", "Priya")
-nid = f"jarvis-{call}-message-1"
+nid = nid_for(call, "message", 1)
 check("retried and delivered", wait_for(lambda: outbox(nid)["status"] == "sent"))
 check("both attempts used the same note_id", [r["body"]["note_id"] for r in received] == [nid, nid])
 check("notify_failed logged with the reason, then notify_sent",
@@ -132,12 +137,16 @@ call = new_call()
 received.clear()
 script[:] = [(200, {"saved": False, "duplicate": True}, 0)]
 agent.take_message("Neha called about the website.", caller_name="Neha")
-nid = f"jarvis-{call}-message-1"
+nid = nid_for(call, "message", 1)
 check("200 + duplicate: true -> sent, no retry", wait_for(lambda: outbox(nid)["status"] == "sent") and len(received) == 1)
+check("duplicate logged apart (notify_duplicate, not notify_sent)",
+      wait_for(lambda: events(call, "notify_duplicate") == [f"{nid} (attempt 1)"]) and events(call, "notify_sent") == [])
+check("note_id carries the call's start time (call numbers can repeat)",
+      re.fullmatch(r"jarvis-\d+-\d{8}T\d{6}-message-1", nid) is not None)
 call = new_call()
 script[:] = [(200, [{"saved": True}], 0)]
 agent.take_message("Second note.", caller_name="Neha")
-check("an n8n list-wrapped reply also counts", wait_for(lambda: outbox(f"jarvis-{call}-message-1")["status"] == "sent"))
+check("an n8n list-wrapped reply also counts", wait_for(lambda: outbox(nid_for(call, "message", 1))["status"] == "sent"))
 
 print("failure reasons: 401, 400, bad reply, timeout, unreachable (never the secret)")
 for status, reply, reason in ((401, {"error": "bad secret"}, "401"), (400, {"error": "bad body"}, "400"),
@@ -146,7 +155,7 @@ for status, reply, reason in ((401, {"error": "bad secret"}, "401"), (400, {"err
     script[:] = [(status, reply, 0)]
     notify.BACKOFF_S = [60]  # no retry during this check
     agent.take_message(f"note for {reason}", caller_name="Amit")
-    nid = f"jarvis-{call}-message-1"
+    nid = nid_for(call, "message", 1)
     check(f"{status} -> '{reason}', still pending", wait_for(lambda: outbox(nid)["attempts"] == 1)
           and outbox(nid)["status"] == "pending" and outbox(nid)["last_error"] == reason
           and events(call, "notify_failed")[0].startswith(f"{nid}: {reason}, attempt 1"))
@@ -154,13 +163,13 @@ old_timeout, notify.TIMEOUT_S = notify.TIMEOUT_S, 0.5
 call = new_call()
 script[:] = [(200, {"saved": True}, 2)]
 agent.take_message("slow one", caller_name="Amit")
-nid = f"jarvis-{call}-message-1"
+nid = nid_for(call, "message", 1)
 check("timeout -> 'timeout'", wait_for(lambda: outbox(nid)["last_error"] == "timeout"))
 notify.TIMEOUT_S = old_timeout
 os.environ["N8N_JARVIS_WEBHOOK_URL"] = "http://127.0.0.1:9/nothing-here"
 call = new_call()
 agent.take_message("nobody home", caller_name="Amit")
-nid = f"jarvis-{call}-message-1"
+nid = nid_for(call, "message", 1)
 check("closed port -> 'unreachable'", wait_for(lambda: outbox(nid)["last_error"] == "unreachable"))
 os.environ["N8N_JARVIS_WEBHOOK_URL"] = STUB_URL
 conn = db.connect()
@@ -191,7 +200,7 @@ started = time.time()
 result = agent.take_message("Karan called; about the logo design.", "Karan")
 spent = time.time() - started
 check(f"saving took {spent * 1000:.0f} ms while the webhook takes 3 s", spent < 0.5 and result.startswith("Message saved"))
-check("...and the note still arrives", wait_for(lambda: outbox(f"jarvis-{call}-message-1")["status"] == "sent", 8))
+check("...and the note still arrives", wait_for(lambda: outbox(nid_for(call, "message", 1))["status"] == "sent", 8))
 
 print("URL not set: off, nothing errors, nothing queued")
 os.environ["N8N_JARVIS_WEBHOOK_URL"] = ""
@@ -199,7 +208,7 @@ call = new_call()
 received.clear()
 result = agent.take_message("Sam called.", caller_name="Sam")
 check("save works, no outbox row, no request, no error event", result.startswith("Message saved")
-      and outbox(f"jarvis-{call}-message-1") is None and not received and not events(call, "notify_failed"))
+      and outbox(nid_for(call, "message", 1)) is None and not received and not events(call, "notify_failed"))
 check("enabled/enqueue/start all say off", notify.enabled() is False and notify.enqueue({"note_id": "x", "call_id": 1}) is False
       and notify.start() is False)
 os.environ["N8N_JARVIS_WEBHOOK_URL"] = STUB_URL

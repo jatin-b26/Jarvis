@@ -66,9 +66,11 @@ def summary_line(kind, caller_name, text, urgency, is_family=False):
     return f"📝 {caller_name} left a message: {text}{urgent}"
 
 
-def build_note(call_id, kind, n, caller_name, is_family, text, urgency=None):
+def build_note(call_id, kind, n, caller_name, is_family, text, urgency=None, stamp=None):
+    # The call's start time is in the id (2026-12-03): call numbers restart with a new database, and n8n silently
+    # drops an id it has seen before ("duplicate"), so a repeated number could lose a note.
     return {
-        "note_id": f"jarvis-{call_id}-{kind}-{n}",
+        "note_id": f"jarvis-{call_id}-{stamp}-{kind}-{n}" if stamp else f"jarvis-{call_id}-{kind}-{n}",
         "type": kind,
         "call_id": int(call_id),
         "caller_name": caller_name,
@@ -96,6 +98,9 @@ def enqueue(note):
     return True
 
 
+DUPLICATE = "duplicate"  # post(): n8n already had this note_id; counts as delivered, logged as notify_duplicate
+
+
 def post(note):
     """One delivery attempt. Returns None on success, else the reason: "401", "400", "5xx (502)", "timeout",
     "unreachable", or "bad reply" (a 200 that doesn't say saved). Never includes the secret."""
@@ -117,8 +122,10 @@ def post(note):
         return "bad reply"
     if isinstance(body, list) and body:  # n8n can wrap a response in a list
         body = body[0]
-    if isinstance(body, dict) and (body.get("saved") is True or body.get("duplicate") is True):
+    if isinstance(body, dict) and body.get("saved") is True:
         return None
+    if isinstance(body, dict) and body.get("duplicate") is True:
+        return DUPLICATE  # delivered before (a retry after a lost reply), or an id n8n has already seen
     return "bad reply"
 
 
@@ -142,12 +149,15 @@ def deliver_due():
         attempts = row["attempts"] + 1
         reason = post(note) if enabled() else "notifications off (no URL)"
         conn = db.connect()
-        if reason is None:
+        if reason in (None, DUPLICATE):
             conn.execute("UPDATE outbox SET status = 'sent', attempts = ?, sent_at = ?, last_error = NULL WHERE note_id = ?",
                          (attempts, db.now(), row["note_id"]))
             conn.commit()
             conn.close()
-            db.log(row["call_id"], "notify_sent", f"{row['note_id']} (attempt {attempts})")
+            # A duplicate is not retried, but it's logged apart: n8n added nothing new, so if it wasn't a retry,
+            # the note may never reach WhatsApp.
+            db.log(row["call_id"], "notify_sent" if reason is None else "notify_duplicate",
+                   f"{row['note_id']} (attempt {attempts})")
             continue
         if attempts >= MAX_ATTEMPTS:
             conn.execute("UPDATE outbox SET status = 'gave_up', attempts = ?, last_error = ? WHERE note_id = ?",

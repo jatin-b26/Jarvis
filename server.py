@@ -302,6 +302,9 @@ def turn_audio():
             return None
         if turn_cap_hit():  # before transcription: no paid request after a cap
             return end_for_turn_cap(emit, streaming, started, reply_id)
+        # Re-open the voice connection while transcription runs: the one warmed at /start goes cold after ~5 s idle,
+        # so the first live line paid a fresh connection (call #17 turn 1: first audio 1.7 s vs ~0.2 s warm).
+        background.submit(voice.warm_tts)
         text, ms = voice.transcribe(audio, filename, mimetype, seconds=seconds)
         # One line per turn: which engine, how long, and why Scribe ran if it did.
         engine = voice.last_stt["engine"] or "none"

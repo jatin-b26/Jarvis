@@ -310,7 +310,7 @@ def wants_then_barge(**args):
 agent.TOOL_FUNCTIONS["caller_wants_jatin"] = wants_then_barge
 script(FakeStream([tool_chunk(0, "a1", "caller_wants_jatin", "{}"),
                    tool_chunk(1, "a2", "take_message", '{"caller_name": "Priya", "message": "Priya called; invoice late."}')]))
-agent.handle_turn("i'm priya, can i talk to jatin? also the invoice is late", sink=lambda line: None, reply_id="r11")
+agent.handle_turn("i'm priya, can i get him on the line? also the invoice is late", sink=lambda line: None, reply_id="r11")
 agent.TOOL_FUNCTIONS["caller_wants_jatin"] = real_wants
 batch = [m for m in agent.call_state["messages"] if isinstance(m, dict) and m.get("tool_calls")]
 check("barge-in mid-batch: the second tool never runs", len(db.reminders_for_call(agent.call_state["call_id"])) == 0)
@@ -880,8 +880,8 @@ def ask(rid):
 agent.filler_random = __import__("random").Random(7)
 turn_ready("r1", 1)
 first, r = ask("r1")
-check("Hinglish filler: one of the 4 sounds, cached audio", first in agent.FILLER_LINES["hinglish"]
-      and len(r.data) == 4800 and r.mimetype == "audio/pcm" and len(agent.FILLER_LINES["hinglish"]) == 4)
+check("Hinglish filler: one of the 3 sounds, cached audio", first in agent.FILLER_LINES["hinglish"]
+      and len(r.data) == 4800 and r.mimetype == "audio/pcm" and len(agent.FILLER_LINES["hinglish"]) == 3)
 second, r2 = ask("r1")
 check("second ask on the same turn: a different sound", second in agent.FILLER_LINES["hinglish"] and second != first)
 third, r3 = ask("r1")
@@ -1410,9 +1410,9 @@ for last, caller, kind, label in (
         ("Can I take your name?", "what does Jatin do?", "ack", "a question"),
         ("Thanks, Rahul.", "it's about the VPS renewal", "ack", "anything else")):
     check(f"{label}: {kind}", agent.filler_kind(last, caller) == kind)
-check("approved sounds only, no 'working' group",
-      agent.FILLER_LINES == {"english": ["Hmm...", "Right...", "Alright...", "Okay..."],
-                             "hinglish": ["Achha...", "Hmm...", "Haan...", "Theek hai..."]}
+check("approved sounds only, no 'working' group, no Okay/Theek hai (call #17)",
+      agent.FILLER_LINES == {"english": ["Hmm...", "Right...", "Alright..."],
+                             "hinglish": ["Achha...", "Hmm...", "Haan..."]}
       and not hasattr(agent, "FILLER_GROUPS") and not hasattr(agent, "MAX_FILLERS_PER_TURN"))
 check("'none' never plays", agent.pick_filler({}, "english", 5, agent.random.Random(1), "none") is None)
 client = server.app.test_client()
@@ -1523,10 +1523,10 @@ check("retry: message saved -> 'already saved' line, no new save",
       and agent.call_state["tools_used"].count("take_message") == 1)
 check("retry: lines are in the cache plan", agent.RETRY_LINES["saved"]["hinglish"] in agent.all_fixed_lines()["hinglish"])
 
-check("page: a filler still playing fades out when the reply's first audio arrives (hold line never cut)",
-      "function cutFiller(audio)" in page and "if (item && item.startAt === null) cutFiller(audio);" in page
-      and "playhead > f.end + 0.001" in page and 'queueLine("filler?reply=" + encodeURIComponent(reply.id), null, true)' in page
-      and "fillerPlaying = null;" in page)
+check("page: a filler plays to the end, the reply queues after it (call #17: no fade, no overlap)",
+      "cutFiller" not in page and "fillerPlaying" not in page and "setTargetAtTime" not in page
+      and 'queueLine("filler?reply=" + encodeURIComponent(reply.id), null)' in page
+      and "const at = Math.max(playhead, audio.currentTime + 0.05);" in page)
 
 print("call 15: decline line cut after it was sent; an empty press repeats it (2026-12-03)")
 DECLINE_EN = agent.DECLINE_LINES["english"]
@@ -1581,13 +1581,34 @@ JUDGE.update(agreed=False)
 first = model_requests[0]
 check("call 16 turn 1: ONE model request, it rang, the decline line by code",
       len(model_requests) == 1 and agent.call_state["rings"] == 1 and said[-1] == agent.DECLINE_LINES["english"])
-check("first request: ring tool on the menu, and the note in the per-turn hint",
+check("first request: ring tool on the menu, caller_wants_jatin hidden, the note in the per-turn hint",
       "try_reach_owner" in [t["function"]["name"] for t in first["tools"]]
+      and "caller_wants_jatin" not in [t["function"]["name"] for t in first["tools"]]
       and "Treat this as a request for Jatin." in first["messages"][-1]["content"])
 check("logged: wants_jatin from their words", events("wants_jatin") == ["from their words (code)"])
-check("note is only on that turn", agent.call_state["wants_by_code_turn"] == 1)
-agent.call_state["turns"] = 2
-check("next turn: no note", "Treat this as a request" not in agent.state_hint())
+check("after the ring: no note (rings >= 1)", "Treat this as a request" not in agent.state_hint())
+check("note wording: 'not just to talk to him'", "or put them through (not just to talk to him)" in agent.wants_jatin_note())
+check("note wording: wanting to talk isn't a reason (#1878, #1879)", "(wanting to talk to him isn't a reason)" in agent.wants_jatin_note())
+check("note wording: callback/pass on -> take_message (#1878)",
+      "If they ask him to call them back or to pass something on, use take_message instead of offering." in agent.wants_jatin_note())
+# The note stays every turn until an offer was made (#1829, #1831: the reason came a turn later).
+new_call()
+agent.call_state.update(wants_jatin_turn=1, turns=2)
+check("turn 2, no offer, no ring yet: the note is still there", "Treat this as a request" in agent.state_hint())
+agent.note_offer("Should I try calling him, or take a message?")
+check("after an offer: the note stops", "Treat this as a request" not in agent.state_hint())
+agent.call_state["family"] = True
+agent.call_state["offered"] = False
+check("family: never the note", "Treat this as a request" not in agent.state_hint())
+agent.call_state["family"] = False
+# Flag set by the TOOL on an earlier turn: the tool is hidden from then on too.
+new_call()
+agent.call_state.update(wants_jatin_turn=1, turns=2)
+script(FakeStream([text_chunk("What's it about?")]))
+agent.handle_turn("hmm", sink=lambda line: None, reply_id="w2")
+check("flag set earlier: caller_wants_jatin not on the menu", "caller_wants_jatin" not in menu(model_requests[0])
+      and "try_reach_owner" in menu(model_requests[0]))
+agent.start_call(caller_id="", caller_lines=None, owner_answers=["no"], verbose=False)
 agent.call_state["turns"] = 1
 agent.call_state["lang"] = "hinglish"
 check("Hinglish caller: the note has the Hinglish shape", '(in Hinglish: "call karne ka try")' in agent.wants_jatin_note())
@@ -1596,8 +1617,59 @@ check("English caller: no Hindi words in the note", "Hinglish" not in agent.want
 # The leak guard compares spoken lines with the hint: ordinary offers and the decline line must pass.
 hint = agent.wants_jatin_note()
 for offer in ("Should I try calling him, or take a message for him?", "Do you want me to try calling him or take a message?",
-              "Kya main unhe call karne ka try karoon, ya message chhod doon?", agent.DECLINE_LINES["english"]):
+              "Kya main unhe call karne ka try karoon, ya message chhod doon?", agent.DECLINE_LINES["english"],
+              "Sure, I'll ask him to call you back.", "Okay, I'll pass that on to him.",
+              "Could you tell me what it's about first?"):
     check(f"leak guard passes {offer[:40]!r} against the note", agent.leak_check(offer, hint, "") is None)
+
+print("ring lock order: already tried / no reason before not agreed (#1878, #1879)")
+new_call()
+agent.call_state.update(wants_jatin_turn=1, turns=1, reason_known=False, caller_agreed=False)
+check("reason unknown + not agreed -> the 'what it's about' refusal, not an offer",
+      agent.try_reach_owner("Rahul", "wants to talk to Jatin") == agent.REFUSAL_RESULTS["reason"]
+      and agent.call_state["refusal_due"] == "reason")
+new_call()
+agent.call_state.update(wants_jatin_turn=1, turns=3, reason_known=True, caller_agreed=False, rings=1)
+check("already rung + not agreed -> 'already tried', never an offer of a second ring",
+      agent.try_reach_owner("Rahul", "vps") == agent.REFUSAL_RESULTS["tried"] and agent.call_state["refusal_due"] == "tried")
+new_call()
+agent.call_state.update(wants_jatin_turn=1, turns=1, reason_known=False, caller_agreed=False)
+check("turn 1, no_reason_given -> the 'what it's about' refusal, not an offer (#1904)",
+      agent.try_reach_owner("Priya", no_reason_given=True) == agent.REFUSAL_RESULTS["reason"]
+      and agent.call_state["refusal_due"] == "reason")
+agent.start_call(caller_id="", caller_lines=None, owner_answers=["no"], verbose=False)
+agent.call_state.update(wants_jatin_turn=1, turns=3, reason_known=False, caller_agreed=True)
+result = agent.try_reach_owner("Unnamed caller", no_reason_given=True)
+check("turn 3, no_reason_given + agreed -> rings (a real refusal still gets through, #1909)",
+      agent.call_state["rings"] == 1 and result == agent.DECLINE_HEARD_RESULT)
+
+print("save lock after a ring that didn't connect (#1909, #1929)")
+# Same call: declined, they haven't asked for a message.
+agent.call_state["turns"] = 4
+agent.call_state["refusal_due"] = None
+result = agent.take_message("They wanted to be connected.", "Unnamed caller")
+check("declined + no note asked -> refused, nothing saved, code asks",
+      result == agent.REFUSAL_RESULTS["no_note_asked"] and agent.call_state["refusal_due"] == "no_note_asked"
+      and agent.call_state.get("outcome") != "message")
+agent.call_state["refusal_due"] = None
+agent.apply_verdict({"language": "english", "caller_agreed_to_connect": False, "reason_known": False, "caller_wants_note": True})
+check("judge: caller_wants_note sets wants_note and the judge event shows it",
+      agent.call_state["wants_note"] is True and events("judge")[-1].endswith(" wants_note=True"))
+agent.apply_verdict({"language": "english", "caller_agreed_to_connect": False, "reason_known": False, "caller_wants_note": False})
+check("wants_note is sticky (a later false doesn't clear it)", agent.call_state["wants_note"] is True)
+result = agent.take_message("Please call me back.", "Unnamed caller")
+check("declined + they asked for a note -> saved", result != agent.REFUSAL_RESULTS["no_note_asked"]
+      and agent.call_state["outcome"] == "message")
+new_call()
+agent.call_state.update(turns=2, reason_known=True)
+check("no ring yet -> no lock (they asked for a message themselves)",
+      agent.take_message("Rahul called; the VPS renewal is due.", "Rahul") != agent.REFUSAL_RESULTS["no_note_asked"])
+check("lines: no_note_asked in both languages, in the cache plan, judge prompt has the field",
+      set(agent.REFUSAL_LINES["no_note_asked"]) == {"english", "hinglish"}
+      and agent.REFUSAL_LINES["no_note_asked"]["hinglish"] in agent.all_fixed_lines()["hinglish"]
+      and '"caller_wants_note": true or false' in agent.JUDGE_PROMPT)
+check("judge prompt: a brief or vague reason counts (call #17)",
+      "even briefly or vaguely" in agent.JUDGE_PROMPT and "we were supposed to go to a cafe" in agent.JUDGE_PROMPT)
 
 print("Fast tier for the main model (2026-12-03)")
 check("JARVIS_SERVICE_TIER goes into the main model's options only",

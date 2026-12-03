@@ -462,8 +462,13 @@ def check(scenario, result):
     if "connected" in expect and result["connected"] != expect["connected"]:
         failures.append(f"connected was {result['connected']}, expected {expect['connected']}")
 
+    # Since 2026-12-03 code can set the "wants Jatin" flag from the caller's words and hide caller_wants_jatin:
+    # the request was still recognised, so it counts the same as the tool.
+    used = list(result["tools_used"])
+    if any(row["kind"] == "wants_jatin" for row in db.replay(result["call_id"])):
+        used.append("caller_wants_jatin")
     for tool in expect.get("tools_include", []):
-        if tool not in result["tools_used"]:
+        if tool not in used:
             failures.append(f"{tool} was never called")
 
     for tool in expect.get("tools_exclude", []):

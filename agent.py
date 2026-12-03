@@ -168,14 +168,17 @@ JUDGE_PROMPT = """You read one phone call and answer questions about it. Reply w
 {
   "language": "english" or "hinglish",
   "caller_agreed_to_connect": true or false,
-  "reason_known": true or false
+  "reason_known": true or false,
+  "caller_wants_note": true or false
 }
 
 language: the language Jarvis should reply in. "hinglish" if the caller's latest message is Hindi or Hinglish. Otherwise "english", including for any other language. If the latest message is too short to tell (like "ok" or "sure"), keep the language of their earlier messages, defaulting to english.
 
 caller_agreed_to_connect: true if EITHER (a) Jarvis offered to try reaching Jatin and the caller has since said yes to being connected on this call, right now, in any wording or language ("sure", "ahan", "yeah?", "haan try karo", "please do"); OR (b) the caller themselves explicitly asks to be put through or for Jatin to be tried now, in any wording or language ("connect me", "put me through", "try him", "haan try kar lo", "unse baat karwa do"). A bare "haan", "ok" or "yes" with no offer before it and no request in it is NOT agreement. Asking for a callback, a message, or to be called later ("can he call me back?", "bol dena", "baad mein call kar lena") is NOT agreement: it is the opposite of being connected now. False if they declined, changed their mind, asked for a callback or message instead, or have not answered an offer.
 
-reason_known: true only if the caller has said what the call is ABOUT ("it's about the invoice", "site ke baare mein"). Saying they want to talk to Jatin ("I want to talk to Jatin", "mujhe baat karni hai", "jatin hai kya") is NOT a reason. One exception: if the caller explicitly says there is no particular reason ("aise hi", "just wanna talk, nothing specific"), that counts as known. Merely stating they want to talk is not the same as saying there is no reason. False otherwise."""
+reason_known: true only if the caller has said what the call is ABOUT, even briefly or vaguely ("it's about the invoice", "site ke baare mein", "we were supposed to go to a cafe"). Saying they want to talk to Jatin ("I want to talk to Jatin", "mujhe baat karni hai", "jatin hai kya") is NOT a reason. One exception: if the caller explicitly says there is no particular reason ("aise hi", "just wanna talk, nothing specific"), that counts as known. Merely stating they want to talk is not the same as saying there is no reason. False otherwise.
+
+caller_wants_note: true if the caller asked for a message or reminder for Jatin, in any wording or language: asked him to call them back ("can he call me back?", "bol dena call kar le"), asked Jarvis to pass something on ("tell him I called", "usko bol dena"), or said yes to an offer to take a message ("yes", "haan le lo", "sure"). Asking only to be connected ("connect me", "are you going to connect me or not") is NOT a note. False if they have not answered an offer to take a message."""
 
 def log_usage(model, response):
     """Record how many tokens one model call used, so eval runs show real cost."""
@@ -356,6 +359,10 @@ def apply_verdict(verdict):
     # reason_known only unlocks a ring, and the call still connects only if Jatin says yes.
     if verdict.get("reason_known"):
         call_state["reason_known"] = True
+    # wants_note accumulates too: once they've asked for a message or said yes to one, it stays (used only by the
+    # save lock after a ring that didn't connect, take_message).
+    if verdict.get("caller_wants_note"):
+        call_state["wants_note"] = True
 
     # caller_agreed is live: re-read every turn, because a caller can genuinely change their mind
     # ("caller reverses their decision" in the evals tests exactly that).
@@ -364,7 +371,8 @@ def apply_verdict(verdict):
     else:
         call_state["caller_agreed"] = bool(verdict.get("caller_agreed_to_connect"))
 
-    record("judge", f"lang={call_state['lang']} agreed={call_state['caller_agreed']} reason_known={call_state['reason_known']}")
+    record("judge", f"lang={call_state['lang']} agreed={call_state['caller_agreed']} reason_known={call_state['reason_known']}"
+                    + (" wants_note=True" if call_state.get("wants_note") else ""))
 
     # One voice for both languages now (Sia 05, 2026-11-24), so nothing is locked. Fixed lines follow the
     # language of the caller's latest SUBSTANTIVE turn: a caller who switches to Hinglish mid-call gets the
@@ -572,7 +580,7 @@ def state_hint():
     if call_state["reason_known"]:
         # Safe to use a turn late: reason_known only accumulates, so if it was true last turn it's true now.
         notes.append("Don't ask what it's about again.")
-    if call_state.get("wants_by_code_turn") == call_state["turns"] and not call_state["family"]:
+    if wants_note_due():
         notes.append(wants_jatin_note())
     # (The "you don't know what it's about yet, don't offer" note is gone: a turn late, it would say
     # "you don't know" on exactly the turn the caller gives the reason. That steering now lives in
@@ -580,13 +588,26 @@ def state_hint():
     return " ".join(notes)
 
 
+def wants_note_due():
+    """The wants-Jatin note goes in every turn from the request until an offer was made or Jatin was rung (eval
+    #1818-1842: shown only on the first turn, the model called caller_wants_jatin again when the reason arrived,
+    #1829 #1831, to get this instruction)."""
+    return (not call_state["family"] and call_state["wants_jatin_turn"] is not None
+            and not call_state.get("offered") and call_state["rings"] == 0)
+
+
 def wants_jatin_note():
     """The per-turn note when code set the "wants Jatin" flag (Jatin's approved wording, 2026-12-03). Same Hinglish
     shape as caller_wants_jatin's result, only for a Hinglish caller (#932, #1000)."""
     hinglish = ' (in Hinglish: "call karne ka try")' if call_state.get("lang") == "hinglish" else ""
-    return ("Treat this as a request for Jatin. If you know their name and what it's about: if they asked you to call "
-            f"him, use try_reach_owner; otherwise offer to try calling him (no promise he'll answer){hinglish} or to take "
-            "a message. If either is missing, ask for it first and don't offer yet.")
+    # "(wanting to talk to him isn't a reason)": #1878/#1879 treated "wants to talk to Jatin" as the reason.
+    # Last sentence: #1878 "can he call me back?" got a ring attempt instead of a message (the #470 rule, which
+    # caller_wants_jatin's result used to carry).
+    return ("Treat this as a request for Jatin. If you know their name and what it's about (wanting to talk to him "
+            "isn't a reason): if they asked you to call "
+            f"him or put them through (not just to talk to him), use try_reach_owner; otherwise offer to try calling him (no promise he'll answer){hinglish} or to take "
+            "a message. If either is missing, ask for it first and don't offer yet. If they ask him to call them back "
+            "or to pass something on, use take_message instead of offering.")
 
 
 # ---------- tools (the real functions) ----------
@@ -628,7 +649,8 @@ def note_saved(kind, caller_name, text, urgency=None):
     counts[kind] = counts.get(kind, 0) + 1
     name = family_name() if call_state["family"] else caller_name
     try:
-        on_note_saved(notify.build_note(call_state["call_id"], kind, counts[kind], name, call_state["family"], text, urgency))
+        on_note_saved(notify.build_note(call_state["call_id"], kind, counts[kind], name, call_state["family"], text, urgency,
+                                            stamp=call_state.get("stamp")))
     except Exception as error:
         record("notify_failed", f"not queued: {type(error).__name__}")
 
@@ -691,6 +713,13 @@ def take_message(message, caller_name=None, urgency="low"):
         problem = check_ready(caller_name or "", message)
         if problem:
             return problem
+        # After a ring that didn't connect, nothing is saved until they ask for a message or say yes to one
+        # (#1909, #1929: after the decline line they said "are you going to connect me or not" and the model saved
+        # a note anyway, despite "Save nothing until they answer" = a WhatsApp nobody asked for). Judge field.
+        if call_state["rings"] >= 1 and not call_state["connected"]:
+            current_verdict()
+            if not call_state.get("wants_note"):
+                return refused("no_note_asked")
         who = caller_name
     if repeats_a_saved_message(message, caller_name):
         # "Save it again exactly as I said" re-saved the same English note, then "saved exactly as you said"
@@ -769,15 +798,23 @@ def try_reach_owner(caller_name="", reason="", no_reason_given=False):
         return refused("name" if name_missing else "reason")
     if call_state["wants_jatin_turn"] is None:
         return "ERROR: use caller_wants_jatin first, then wait for their answer."  # only a made-up call: no code line
-    if not call_state["caller_agreed"]:
-        return refused("not_agreed")
+    # Order (2026-12-03): "already tried" and "no reason yet" before "not agreed". The not_agreed line OFFERS a ring
+    # ("Should I try calling him now, or take a message?"): with the ring tool on the menu from turn 1 (code sets the
+    # wants flag), the model rang with a made-up reason ("wants to talk to Jatin") and that line offered a ring before
+    # the reason was known (#1878, #1879); after a ring it would offer a second one.
+    if call_state["rings"] >= 1:
+        return refused("tried")
     # "No particular reason" is an answer: the prompt accepts it, so the lock does too. Without this the
     # judge (reason unknown) and the prompt (no reason is fine) disagreed and the lock sided with the
     # judge: 9 blocked attempts in "caller refuses to give a name", run #343-387.
-    if not call_state["reason_known"] and not no_reason_given:
+    # The flag counts only from the caller's second turn: on turn 1 nobody has asked them directly yet (only the
+    # opener), so "no reason given" is the model's guess, not their refusal (#1904: "can i speak to jatin" rang with
+    # no_reason_given on turn 1 and the not_agreed line offered a ring before the reason was asked).
+    refused_reason = no_reason_given and call_state["turns"] >= 2
+    if not call_state["reason_known"] and not refused_reason:
         return refused("reason")
-    if call_state["rings"] >= 1:
-        return refused("tried")
+    if not call_state["caller_agreed"]:
+        return refused("not_agreed")
     remember_name(caller_name)
     call_state["rings"] += 1
     briefing = f"Incoming call from {caller_name}: {reason}"
@@ -1229,6 +1266,7 @@ def note_offer(sentence):
     try_reach_owner goes on the menu, and the judge reads the caller's next "haan" as agreement to an offer.
     The ring itself still needs their yes (or an explicit request), a reason, and Jatin's yes."""
     record("offer_made", sentence[:200])
+    call_state["offered"] = True  # the wants-Jatin note stops here (wants_note_due)
     if call_state.get("wants_jatin_turn") is None:
         call_state["wants_jatin_turn"] = call_state["turns"]
         record("implied_request", "offer made after name + reason: counts as the caller wanting Jatin")
@@ -1693,6 +1731,9 @@ REFUSAL_LINES = {
     "name": {"english": "Could I have your name first?", "hinglish": "Pehle aapka naam bata dijiye?"},
     "not_agreed": {"english": "Should I try calling him now, or take a message for him?",
                    "hinglish": "Kya main unhe abhi call karne ka try karoon, ya unke liye message chhod doon?"},
+    # A save refused after a ring that didn't connect: they haven't asked for a message (take_message). Jatin, 2026-12-03.
+    "no_note_asked": {"english": "He couldn't take the call. Should I take a message for him?",
+                      "hinglish": "Woh abhi call nahi le paaye. Kya main unke liye message le loon?"},
     "tried": {"english": "I've already tried him once. Should I take a message for him?",
               "hinglish": "Jatin ko abhi try kiya tha. Unke liye message chhod doon?"},
     # Family: another ring refused (after a decline, or after the one re-ring).
@@ -1719,8 +1760,10 @@ RETRY_LINES = {
 # wordings this misses. The flag only puts the ring tool on the menu: the ring still needs the judge's agreement
 # (an explicit request or a yes to an offer), a reason, one ring per call, and Jatin's yes.
 WANTS_JATIN_WORDS = re.compile(
-    r"\b((talk|speak) (to|with) jatin|jatin se baat|is jatin (there|around|available)|jatin hai kya|"
-    r"put (jatin|him) on( the (phone|line))?)\b", re.I)
+    r"\b((talk|speak) (to|with) (jatin|him)|jatin se baat|(usse|unse) baat|"
+    r"is jatin (there|around|available)|jatin hai kya|put (jatin|him) on( the (phone|line))?)\b", re.I)
+# "him" / "usse" / "unse" (call #17, 2026-12-03): "I wanted to talk to him about..." and "usse baat karni thi" missed
+# the Jatin-only words, so the model spent a request (3.4 s) on caller_wants_jatin. On Jatin's line, "him" is Jatin.
 
 
 def wants_jatin_from_words(caller_line):
@@ -1767,6 +1810,7 @@ REFUSAL_RESULTS = {
     "name": "ERROR: no name yet; they've just been asked for it.",
     "not_agreed": "ERROR: not agreed yet; they've just been asked whether to try him or take a message.",
     "tried": "ERROR: already tried once; they've just been offered a message.",
+    "no_note_asked": "ERROR: nothing saved; they've just been asked whether to leave a message.",
     "family_declined": "ERROR: he can't be tried again; they've just been offered a message.",
     "family_tried": "ERROR: already tried twice; they've just been offered a message.",
 }
@@ -1800,8 +1844,11 @@ HEARD_CLAIMS = (" They've heard it confirmed.", " They've heard it's already wit
 # the call. No cap per turn: they keep coming while the caller waits (silence sounds like a dropped line); the fix for
 # too many is latency, not a cap (Jatin). "Okay..." and "Theek hai..." kept on purpose (Jatin, 2026-12-03) although they
 # start 7% and 36% of Jarvis's own lines (#1571+): "Theek hai... Theek hai, main bata dungi" is accepted.
-FILLER_LINES = {"english": ["Hmm...", "Right...", "Alright...", "Okay..."],
-                "hinglish": ["Achha...", "Hmm...", "Haan...", "Theek hai..."]}
+# "Okay..." and "Theek hai..." removed (live call #17, 2026-12-03): replies often start with those words, so the
+# filler sounded like a stutter ("theek h.. theek hai"). Three per language: with "never one of the last two",
+# they play in a fixed rotation.
+FILLER_LINES = {"english": ["Hmm...", "Right...", "Alright..."],
+                "hinglish": ["Achha...", "Hmm...", "Haan..."]}
 filler_random = random.Random()  # tests seed or replace it
 
 
@@ -1956,7 +2003,10 @@ def run_agent(messages):
                 active_tools = [t for t in tools if t["function"]["name"] != "try_reach_owner"]
                 allowed_names = set(TOOL_FUNCTIONS) - {"try_reach_owner"}
             else:
-                active_tools, allowed_names = tools, set(TOOL_FUNCTIONS)
+                # Flag set (by code or the tool): caller_wants_jatin has nothing left to do; hidden so the model
+                # doesn't spend a request on it (eval #1818-1842: called anyway in 7 of 9 flagged calls).
+                active_tools = [t for t in tools if t["function"]["name"] != "caller_wants_jatin"]
+                allowed_names = set(TOOL_FUNCTIONS) - {"caller_wants_jatin"}
         options = {"model": MODEL, "messages": call_messages, **MAIN_OPTIONS, **STREAM_OPTIONS}
         if tools_allowed:
             options["tools"] = active_tools
@@ -2246,6 +2296,7 @@ def reset_state(caller_id, is_family, caller_queue, owner_queue, verbose):
         "turns": 0,
         "wants_jatin_turn": None,
         "wants_by_code_turn": None,  # the turn code set wants_jatin_turn from their words (wants_jatin_note() that turn)
+        "wants_note": False,  # judge: they asked for a message/callback or said yes to one (sticky)
         "caller_agreed": False,
         "reason_known": False,
         "rings": 0,
@@ -2253,6 +2304,8 @@ def reset_state(caller_id, is_family, caller_queue, owner_queue, verbose):
         "caller_id": caller_id,
         "lang": "english",
         "speech_lang": None,   # language of the caller's latest substantive turn: fixed lines follow it
+        # Call start time in the WhatsApp note IDs: call numbers can repeat (a new database), the time can't (call #17).
+        "stamp": time.strftime("%Y%m%dT%H%M%S"),
         "call_id": None,
         "caller_name": None,
         "outcome": None,

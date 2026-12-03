@@ -991,6 +991,14 @@ for _ in range(100):  # the pool runs two warm-ups (voice, speech-to-text): wait
     time.sleep(0.01)
 check("start opens the ElevenLabs connection ahead of the first reply", len(warmed) >= 1)  # earlier calls may add more
 check("no stale-code warning when nothing changed", "warning" not in r)
+warmed.clear()
+voice.transcribe = fake_stt("", 50)  # heard nothing: no model request needed
+client.post("/turn_audio", data=clip())
+for _ in range(100):
+    if warmed:
+        break
+    time.sleep(0.01)
+check("each audio turn re-opens the voice connection while transcribing (call #17: cold 1.7 s)", len(warmed) >= 1)
 client.post("/client_timing", json={"to_reply_text": 9100.4, "to_first_sound": 9600})
 ct = [json.loads(row["detail"]) for row in db.replay(agent.call_state["call_id"]) if row["kind"] == "client_timing"]
 check("page timing logged (release -> reply text, -> first sound)", ct and ct[-1]["to_reply_text"] == 9100 and ct[-1]["to_first_sound"] == 9600)

@@ -1526,6 +1526,17 @@ check("retry: message saved -> 'already saved' line, no new save",
       and agent.call_state["tools_used"].count("take_message") == 1)
 check("retry: lines are in the cache plan", agent.RETRY_LINES["saved"]["hinglish"] in agent.all_fixed_lines()["hinglish"])
 
+print("Hinglish try-again after a ring (live call #19)")
+new_call()
+agent.call_state["rings"] = 1
+for line in ("Nahi yaar, ek baar waapas call karo usko.", "Nahi nahi, usko ek baar call waapas kar lo yaar.",
+             "arey ek baar try to karo", "dobara try kijiye please"):
+    check(f"retry: {line[:45]!r}", agent.asks_retry_after_ring(line))
+for line in ("Chalo theek hai, usko bol do mujhe call back kare, apan ko saath mein cafe jaana tha.",
+             "Chalo theek hai, usko bas aisa bol do ki mujhe call back kar le jaldi.",
+             "nahi, dobara call mat karo", "it's about the invoice"):
+    check(f"not a retry: {line[:45]!r}", not agent.asks_retry_after_ring(line))
+
 print("no three identical message offers in a row (live call #18)")
 check("retry words: 'try to connect him' / 'connect him' / 'try to call' (call #18 turn 4)",
       all(agent.asks_retry_after_ring(l) for l in ("No, it's pretty damn urgent. It's about our investor. Can you please try to connect him?",

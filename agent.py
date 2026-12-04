@@ -1792,17 +1792,29 @@ def offered_message_last_turn():
     return last_lines()[0].strip() in offers
 
 
+# Hinglish "try him again" (live call #19: "ek baar waapas call karo usko", "usko ek baar call waapas kar lo" went to
+# the model, which tried to save a message each time). Only for asks_retry_after_ring, not EXPLICIT_RING_REQUEST:
+# "call kar lo" can also mean "ask him to call me", so a line asking for a call back TO them is left out.
+HINGLISH_RETRY = re.compile(
+    r"\b((ek baar|dobara|phir se|fir se|waapas|wapas)\s+(call|try|phone)|call (waapas|wapas)|"
+    r"(call|try) (karo|kar lo|kar do|kijiye))\b", re.I)
+CALLBACK_TO_ME = re.compile(
+    r"\b(mujhe|mujhko|mereko|mere ko|humko|hume|call back kare|callback|call back kar le|call back karna)\b", re.I)
+
+
 def asks_retry_after_ring(caller_line):
     """A non-family caller asking for another try after Jatin was already rung on this call. A "no" word
     ("no, don't try again") leaves the turn to the model. Keyword match: a heuristic, not a guarantee."""
     if call_state["family"] or call_state["rings"] < 1 or call_state["connected"]:
         return False
     said = (caller_line or "").lower().replace("’", "'")
-    if not EXPLICIT_RING_REQUEST.search(said):
+    hinglish_retry = HINGLISH_RETRY.search(said) and not CALLBACK_TO_ME.search(said)
+    if not (EXPLICIT_RING_REQUEST.search(said) or hinglish_retry):
         return False
     # A leading "no" answers the message offer, not the retry (call #18: "No, it's pretty damn urgent... can you
-    # please try to connect him?"). "no, don't try again" still has "don't".
-    said = re.sub(r"^\W*(no|nahi|nahin|nah)\b", "", said)
+    # please try to connect him?"; #19: "Nahi nahi, usko ek baar call waapas kar lo"). "no, don't try again" still
+    # has "don't".
+    said = re.sub(r"^(\W*(no|nahi|nahin|nah)\b)+", "", said)
     return not set(re.findall(r"[a-z']+", said)) & NO_WORDS
 
 

@@ -569,6 +569,7 @@ async function startTalking(event) {
   recorder.onstop = sendClip;
   recorder.start();
   recordStart = performance.now();
+  post("warm").catch(() => {});   // re-open the speech-to-text and voice connections while they talk (call #19)
   talkBtn.textContent = "Listening… release to send";
   talkBtn.classList.add("listening");
   if (!held) stopTalking();  // released while the browser was asking for mic permission

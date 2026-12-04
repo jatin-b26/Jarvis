@@ -184,6 +184,24 @@ def start():
                        **spoken(opener, lang="hinglish"))
 
 
+WARM_EVERY_S = 2.0   # /warm does at most one warm-up per this many seconds
+_last_warm = {"at": 0.0}
+
+
+@app.post("/warm")
+def warm():
+    """The caller pressed the talk button: re-open the speech-to-text and voice connections while they speak, so
+    the turn doesn't pay a fresh connection. The kept-alive ones go cold after ~5 s idle (call #19 turn 1: Sarvam
+    6.0 s on a 2.5 s clip, first request 18 s after the call started). No lock, no call state, no paid request;
+    at most once every WARM_EVERY_S."""
+    now = time.time()
+    if active["call"] and now - _last_warm["at"] >= WARM_EVERY_S:
+        _last_warm["at"] = now
+        background.submit(voice.warm_stt)
+        background.submit(voice.warm_tts)
+    return "", 204
+
+
 def filler_after_ms():
     """JARVIS_FILLER_AFTER_S in .env (default 2.0): how long after the caller lets go, with no audio yet, the page
     plays a filler. Read at each call start, so a new value needs only a restart. 2.0 = a quick "hmm" on most

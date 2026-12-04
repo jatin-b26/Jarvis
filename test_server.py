@@ -999,6 +999,23 @@ for _ in range(100):
         break
     time.sleep(0.01)
 check("each audio turn re-opens the voice connection while transcribing (call #17: cold 1.7 s)", len(warmed) >= 1)
+stt_warmed = []
+real_warm_stt, voice.warm_stt = voice.warm_stt, lambda: stt_warmed.append(1)
+warmed.clear()
+server._last_warm["at"] = 0.0
+r = client.post("/warm")
+for _ in range(100):
+    if warmed and stt_warmed:
+        break
+    time.sleep(0.01)
+check("/warm (talk pressed) re-opens both speech-to-text and voice connections, 204 (call #19)",
+      r.status_code == 204 and len(warmed) == 1 and len(stt_warmed) == 1)
+client.post("/warm")
+time.sleep(0.05)
+check("/warm at most once every WARM_EVERY_S", len(stt_warmed) == 1)
+page_src = open("static/index.html", encoding="utf-8").read()
+check("page: pressing talk posts /warm", 'post("warm")' in page_src)
+voice.warm_stt = real_warm_stt
 client.post("/client_timing", json={"to_reply_text": 9100.4, "to_first_sound": 9600})
 ct = [json.loads(row["detail"]) for row in db.replay(agent.call_state["call_id"]) if row["kind"] == "client_timing"]
 check("page timing logged (release -> reply text, -> first sound)", ct and ct[-1]["to_reply_text"] == 9100 and ct[-1]["to_first_sound"] == 9600)

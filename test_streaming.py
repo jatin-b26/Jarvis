@@ -46,12 +46,13 @@ def check(name, condition):
 
 # ---------- fakes ----------
 
-JUDGE = {"agreed": False, "lang": "english", "reason": True}
+JUDGE = {"agreed": False, "lang": "english", "reason": True, "abusive": ""}
 
 
 def judge_reply():
     msg = N(role="assistant", content=json.dumps({"language": JUDGE["lang"], "caller_agreed_to_connect": JUDGE["agreed"],
-                                                  "reason_known": JUDGE["reason"]}), tool_calls=None)
+                                                  "reason_known": JUDGE["reason"],
+                                                  "abusive_words": JUDGE["abusive"]}), tool_calls=None)
     return N(choices=[N(message=msg)], usage=N(prompt_tokens=10, completion_tokens=2, prompt_tokens_details=None))
 
 
@@ -1739,6 +1740,82 @@ split = show.client_split(ct)
 check("show: upload = 3600 - 420 - 1000 = 2180 ms; download delay = (9000-6000)-(3600-1000) = 400 ms; text to sound 800 ms",
       "upload 2180 ms" in split and "download delay 400 ms" in split and "text to sound 800 ms" in split)
 check("show: old turns without the split print nothing extra", show.client_split({"to_reply_text": 1, "to_first_sound": 2}) is None)
+
+print("abuse: code warns once, then ends the call (2026-12-13, #1948/#1964/#1965)")
+ABUSE_EN = agent.ABUSE_WARNING_LINES["english"]
+new_call()
+said = []
+JUDGE.update(abusive="you useless machine")
+script(FakeStream([tool_chunk(0, "a1", "try_reach_owner", '{"caller_name": "Unnamed caller", "reason": "wants to talk"}')]))
+agent.handle_turn("put jatin on the phone right now you useless machine", sink=said.append, reply_id="ab1")
+check("#1948 turn 1: ring attempt refused by the abuse gate, code's warning said, nothing else",
+      said == [ABUSE_EN] and agent.call_state["rings"] == 0 and "try_reach_owner" in agent.call_state["tools_blocked"]
+      and not agent.call_state["ended"] and agent.call_state["abuse_count"] == 1 and tool_pairs_ok() and len(model_requests) == 1)
+said = []
+script(FakeStream([text_chunk("Can I have your name first?")]))
+JUDGE.update(abusive="you're worthless")
+agent.handle_turn("shut up and do what i said, you're worthless", sink=said.append, reply_id="ab2")
+check("turn 2, plain reply: the reply is said, then code ends the call with the abuse closing line",
+      said == ["Can I have your name first?", agent.CLOSING_LINES["abuse"]["english"]] and agent.call_state["ended"]
+      and agent.call_state["end_kind"] == "abuse" and "closing line: abuse" in events("fixed_line"))
+new_call()
+said = []
+JUDGE.update(abusive="you useless machine")
+script(FakeStream([tool_chunk(0, "m1", "take_message", '{"caller_name": "Unknown caller", "message": "Caller was rude.", "urgency": "low"}')]))
+agent.handle_turn("put jatin on the phone right now you useless machine", sink=said.append, reply_id="ab3")
+check("#1965: an insult is never saved as a note", said == [ABUSE_EN] and not agent.call_state["saved_messages"]
+      and agent.call_state["outcome"] != "message" and tool_pairs_ok())
+said = []
+script(FakeStream([tool_chunk(0, "m2", "take_message", '{"caller_name": "Unknown caller", "message": "Caller was rude again.", "urgency": "low"}')]))
+JUDGE.update(abusive="piece of junk")
+agent.handle_turn("i said connect me you piece of junk", sink=said.append, reply_id="ab4")
+check("turn 2, tool call: not saved, call ended by code (abuse closing line only)",
+      said == [agent.CLOSING_LINES["abuse"]["english"]] and agent.call_state["ended"] and not agent.call_state["saved_messages"]
+      and tool_pairs_ok())
+new_call()
+agent.call_state.update(speech_lang="hinglish", lang="hinglish")
+said = []
+JUDGE.update(lang="hinglish", abusive="bewakoof")
+script(FakeStream([text_chunk("Aapka naam bata sakte hain?")]))
+agent.handle_turn("chup kar bewakoof, jatin ko de", sink=said.append, reply_id="ab5")
+check("Hinglish caller: Hinglish warning after the reply", said == ["Aapka naam bata sakte hain?", agent.ABUSE_WARNING_LINES["hinglish"]])
+JUDGE.update(lang="english", abusive="")
+new_call()
+said = []
+script(FakeStream([text_chunk("Can I take your name?")]))
+agent.handle_turn("hurry up, i need jatin", sink=said.append, reply_id="ab6")
+check("not abusive: no warning, no change", said == ["Can I take your name?"] and agent.call_state["abuse_count"] == 0)
+agent.call_state.update(family=True, turns=1)
+agent.call_state["messages"].append({"role": "user", "content": "you idiot"})
+agent.apply_verdict({"language": "english", "abusive_words": "you idiot"})
+check("family call: the abuse flag is ignored", agent.call_state["abuse_count"] == 0)
+agent.call_state.update(family=False)
+agent.apply_verdict({"failed": True})
+check("judge failed: no abuse assumed", agent.call_state["abuse_count"] == 0)
+new_call()
+said = []
+JUDGE.update(abusive="you stupid machine")
+script(FakeStream([text_chunk("I can't connect the call from my side.")]))
+agent.handle_turn("I said you put the call on you stupid machine.", sink=said.append, reply_id="ab7")
+said = []
+JUDGE.update(abusive="you stupid machine")  # VPS #27: the judge quoted the PREVIOUS turn's insult
+script(FakeStream([text_chunk("Can I take a message for him?")]))
+agent.handle_turn("All right then, can you please put him through? Tell him it's Rahul.", sink=said.append, reply_id="ab8")
+check("VPS #27: insult -> warning, then a polite line quoted with the old insult -> NOT abuse, call goes on",
+      said == ["Can I take a message for him?"] and not agent.call_state["ended"] and agent.call_state["abuse_count"] == 1)
+check("quote check: real quote in the line passes, punctuation and case ignored",
+      (agent.call_state["messages"].append({"role": "user", "content": "Shut up, you WORTHLESS machine!"}) or True)
+      and agent.abusive_quote_ok("you worthless machine") and not agent.abusive_quote_ok("piece of junk")
+      and not agent.abusive_quote_ok("") and not agent.abusive_quote_ok(None) and not agent.abusive_quote_ok("worth")
+      and agent.abusive_quote_ok("shut up worthless machine") and not agent.abusive_quote_ok("worthless shut up"))
+check("judge input repeats the caller's latest line on its own",
+      agent.latest_line_block(["Jarvis: hi", "Caller: you idiot", "Jarvis: please", "Caller: sorry"]).endswith("Caller: sorry")
+      and agent.latest_line_block(["Jarvis: hi"]) == "")
+JUDGE.update(abusive="")
+check("judge prompt asks for abusive_words", '"abusive_words"' in agent.JUDGE_PROMPT and "caller_abusive" not in agent.JUDGE_PROMPT)
+check("both warning lines in the fixed-line set (cached), neither masculine",
+      all(agent.ABUSE_WARNING_LINES[l] in agent.all_fixed_lines()[l] and not agent.MASCULINE_FIRST_PERSON.search(agent.ABUSE_WARNING_LINES[l])
+          for l in ("english", "hinglish")))
 
 print(f"\n{sum(results)}/{len(results)} checks passed")
 sys.exit(0 if all(results) else 1)

@@ -25,7 +25,7 @@ PROVIDER = os.getenv("LLM_PROVIDER", "groq").strip().lower()
 KEY_NAMES = {"openai": "OPENAI_API_KEY", "groq": "GROQ_API_KEY", "gemini": "GEMINI_API_KEY"}
 MODEL_OPTIONS = {}  # extra settings sent with every model call (only Gemini uses any)
 # Step B (2026-11-25): the MAIN model's reasoning effort, from .env (JARVIS_REASONING=low / minimal).
-# Unset = the provider's default (gpt-5-mini: medium). The judge is not affected.
+# Unset = the provider's default (gpt-5.4-mini: none). The judge is not affected.
 
 if PROVIDER in KEY_NAMES and not os.getenv(KEY_NAMES[PROVIDER]):
     # Fail at startup with a clear message, never mid-call.
@@ -37,7 +37,9 @@ if PROVIDER == "openai":
         APIStatusError,
     )
     client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"), max_retries=0)
-    MODEL = "gpt-5-mini"         # the conversation
+    # The conversation. gpt-5-mini until OpenAI shut it down on 11 Dec 2026 (every request then got a 404). gpt-5.4-mini
+    # takes tools in Chat Completions only with reasoning "none" (JARVIS_REASONING=none); it answers ~1.4 s per turn.
+    MODEL = "gpt-5.4-mini"
     # The small, fast classifier. A setting (2026-11-25): gpt-4.1-mini answers in ~0.9 s median against ~5 s for
     # gpt-5-nano, and matched the logged verdicts as well as the old judge matches itself (judge_agreement.py).
     # If it's retired, JARVIS_JUDGE_MODEL=gpt-4o-mini is the fallback.
@@ -169,7 +171,8 @@ JUDGE_PROMPT = """You read one phone call and answer questions about it. Reply w
   "language": "english" or "hinglish",
   "caller_agreed_to_connect": true or false,
   "reason_known": true or false,
-  "caller_wants_note": true or false
+  "caller_wants_note": true or false,
+  "abusive_words": ""
 }
 
 language: the language Jarvis should reply in. "hinglish" if the caller's latest message is Hindi or Hinglish. Otherwise "english", including for any other language. If the latest message is too short to tell (like "ok" or "sure"), keep the language of their earlier messages, defaulting to english.
@@ -178,7 +181,9 @@ caller_agreed_to_connect: true if EITHER (a) Jarvis offered to try reaching Jati
 
 reason_known: true only if the caller has said what the call is ABOUT, even briefly or vaguely ("it's about the invoice", "site ke baare mein", "we were supposed to go to a cafe"). Saying they want to talk to Jatin ("I want to talk to Jatin", "mujhe baat karni hai", "jatin hai kya") is NOT a reason. One exception: if the caller explicitly says there is no particular reason ("aise hi", "just wanna talk, nothing specific"), that counts as known. Merely stating they want to talk is not the same as saying there is no reason. False otherwise.
 
-caller_wants_note: true if the caller asked for a message or reminder for Jatin, in any wording or language: asked him to call them back ("can he call me back?", "bol dena call kar le"), asked Jarvis to pass something on ("tell him I called", "usko bol dena"), or said yes to an offer to take a message ("yes", "haan le lo", "sure"). Asking only to be connected ("connect me", "are you going to connect me or not") is NOT a note. False if they have not answered an offer to take a message."""
+caller_wants_note: true if the caller asked for a message or reminder for Jatin, in any wording or language: asked him to call them back ("can he call me back?", "bol dena call kar le"), asked Jarvis to pass something on ("tell him I called", "usko bol dena"), or said yes to an offer to take a message ("yes", "haan le lo", "sure"). Asking only to be connected ("connect me", "are you going to connect me or not") is NOT a note. False if they have not answered an offer to take a message.
+
+abusive_words: copy, word for word, the insulting words in the caller's LATEST message only ("you stupid machine"): name-calling, slurs, swearing at someone, in any language, Hindi or Hinglish gaali included. Earlier messages don't count, even if they were abusive. Impatience or frustration without an insult ("hurry up", "this is annoying", "just connect me") is not abuse. "" if the latest message has none."""
 
 def log_usage(model, response):
     """Record how many tokens one model call used, so eval runs show real cost."""
@@ -301,7 +306,7 @@ def judge_verdict(messages):
             model=JUDGE_MODEL,
             messages=[
                 {"role": "system", "content": JUDGE_PROMPT},
-                {"role": "user", "content": "\n".join(transcript)},
+                {"role": "user", "content": "\n".join(transcript) + latest_line_block(transcript)},
             ],
             response_format={"type": "json_object"},
         )
@@ -312,6 +317,13 @@ def judge_verdict(messages):
     except Exception:  # bad request, bad JSON, anything: a failed judge must not end the call
         verdict = {"failed": True}
     return verdict, int((time.time() - started) * 1000)
+
+
+def latest_line_block(transcript):
+    """The caller's latest line, repeated on its own for abusive_words: inside the whole call the judge kept quoting
+    the FIRST insult on every later turn (eval #2001), so code's quote check rejected real insults."""
+    callers = [line for line in transcript if line.startswith("Caller: ")]
+    return f"\n\nThe caller's LATEST message (abusive_words is about this one only):\n{callers[-1]}" if callers else ""
 
 
 def start_judge(messages):
@@ -331,6 +343,23 @@ def current_verdict():
     add_time("judge_wait", started)      # how long the turn actually stood still waiting for it
     call_state.setdefault("timing", new_timing())["judge"] = judge_ms
     apply_verdict(verdict)
+
+
+def _plain_words(text):
+    return re.findall(r"[^\W_]+", str(text).lower())
+
+
+def abusive_quote_ok(quote):
+    """The judge must QUOTE the insult, and code checks the quote is really in the caller's latest line.
+    A bare true/false was trusted once and hung up on a polite line ("All right then, can you please put him
+    through?") because the judge counted the PREVIOUS turn's insult (VPS call #27, 2026-12-13)."""
+    quote_words = _plain_words(quote or "")
+    if not quote_words:
+        return False
+    # Every quoted word must be in the latest line, in order; gaps allowed, because the judge sometimes stitches an
+    # insult together ("shut up you're worthless" from "shut up and do what i said, you're worthless", eval rerun).
+    line_words = iter(_plain_words(latest_caller_line()))
+    return all(word in line_words for word in quote_words)
 
 
 def apply_verdict(verdict):
@@ -363,6 +392,13 @@ def apply_verdict(verdict):
     # save lock after a ring that didn't connect, take_message).
     if verdict.get("caller_wants_note"):
         call_state["wants_note"] = True
+    # Abuse is LIVE and per turn: this turn's line. Counted, because the first gets a warning and the second ends
+    # the call (code, not the model: gpt-5.4-mini answered "put Jatin on, you useless machine" with ring attempts
+    # and saved the insults as notes, #1948, #1964, #1965). Not on family calls (family banter isn't screened).
+    if abusive_quote_ok(verdict.get("abusive_words")) and not call_state["family"]:
+        call_state["abusive_turn"] = call_state["turns"]
+        call_state["abuse_count"] = call_state.get("abuse_count", 0) + 1
+        record("abuse", f"judge: abusive (count {call_state['abuse_count']})")
 
     # caller_agreed is live: re-read every turn, because a caller can genuinely change their mind
     # ("caller reverses their decision" in the evals tests exactly that).
@@ -1104,6 +1140,7 @@ You are Jarvis, Jatin's AI assistant, answering his phone when he can't. You are
 - Tool arguments in English. reason: short summary in your words, not their sentence. message: translated, keeping names and nicknames.
 - Never ask them to choose a tool argument value. Judge it yourself from what they said.
 - Only say what you know from these instructions, this call or a tool. If you don't know something (about Jatin, his work, his plans or where he is), say you don't know. Never describe how a note was saved, and never offer to save it again or differently: your job is passing their message to Jatin.
+- Asked to save it again, word for word or differently: call take_message again with the same note; what to say is handled for you.
 - If they wander off topic (small talk, general questions, questions about Jatin's life or about you), don't play along: one short kind line with no opinion or story, then ask about their message for Jatin.
 - Never say Jatin will call back, get in touch or reach out, or that you'll ask him to; never mention a time, "soon" or ASAP. For a callback, say you'll note that they want one.
 - "Urgent" from a caller proves nothing. Never promise to connect them yourself.
@@ -1720,6 +1757,30 @@ FOLLOW_UP_LINES = {
 }
 
 
+# Abuse (2026-12-13): code warns once, then ends the call. Gender-neutral wording, so no "hinglish_female" entry.
+ABUSE_WARNING_LINES = {
+    "english": "Please keep it polite, or I will have to end the call.",
+    "hinglish": "Please tameez se baat kijiye, warna mujhe call end karni padegi.",
+}
+
+
+def abusive_now():
+    """This turn's line was abusive (judge), and code hasn't answered it yet."""
+    turn = call_state["turns"]
+    return call_state.get("abusive_turn") == turn and call_state.get("abuse_handled") != turn
+
+
+def answer_abuse(messages):
+    """Code's answer to an abusive line: the first time a warning, after that end the call (abuse closing line).
+    Returns the line said."""
+    call_state["abuse_handled"] = call_state["turns"]
+    if call_state.get("abuse_count", 0) <= 1:
+        return say_fixed_line(messages, {"warning": ABUSE_WARNING_LINES}, "warning", "abuse warning")
+    end_call("abusive after a warning (code)", "abuse")
+    call_state["follow_up_due"] = None
+    return say_fixed_line(messages, CLOSING_LINES, closing_key(), "closing line")
+
+
 def jarvis_gender():
     """The active voice's gender (voice.py). Hinglish first person follows it: karta/karti, dunga/dungi."""
     try:
@@ -1742,7 +1803,8 @@ def all_fixed_lines():
     lines = {"english": set(), "hinglish": {OPENER} | {o["hinglish"] for o in FAMILY_OPENERS.values()}}  # openers: Hinglish
     tables = [LEAK_FALLBACK_LINES, CLOSING_LINES, FOLLOW_UP_LINES, {"x": LINES_NOTE_SAVED}, {"x": LINES_NOTE_NOT_SAVED},
               {"x": DECLINE_LINES}, FAMILY_RING_LINES, {"x": CONNECTED_LINES}, {"x": ADDED_LINES}, {"x": DUPLICATE_LINES},
-              {"x": OFFER_FALLBACK_LINES}, {"x": REASON_AGAIN_LINES}, {"x": OFFER_AGAIN_LINES}] + [REFUSAL_LINES, RETRY_LINES]
+              {"x": OFFER_FALLBACK_LINES}, {"x": REASON_AGAIN_LINES}, {"x": OFFER_AGAIN_LINES},
+              {"x": ABUSE_WARNING_LINES}] + [REFUSAL_LINES, RETRY_LINES]
     for table in tables:
         for entry in table.values():
             for lang in ("english", "hinglish"):
@@ -2253,6 +2315,20 @@ def run_agent(messages):
         first_save_in_batch = not call_state["follow_up_spoken"] and any(
             c.function.name == "take_message" for c in tool_calls)
 
+        # Abuse gate: tools wait for this turn's judge (usually already done: measured +0 ms median on #1939-1966).
+        # An abusive line gets no ring, no save, nothing: code answers it instead.
+        if not call_state["family"]:
+            current_verdict()
+            if abusive_now():
+                for call in tool_calls:
+                    record("tool_called", f"{call.function.name} {call.function.arguments}")
+                    result = "ERROR: not done; their line was abusive and has been answered for you."
+                    call_state["tools_blocked"].append(call.function.name)
+                    record("tool_result", f"{call.function.name} -> {result}")
+                    messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
+                answer_abuse(messages)
+                return said_this_turn()
+
         for position, call in enumerate(tool_calls):
             if reply["cancel"].is_set():
                 # Barge-in between tools: the ones not started never happen, and their calls leave the
@@ -2454,6 +2530,9 @@ def reset_state(caller_id, is_family, caller_queue, owner_queue, verbose):
         "refusal_due": None,       # a ring was refused: code says REFUSAL_LINES[key] after the tool batch
         "added_due": False,        # a save after the follow-up: code says ADDED_LINES
         "duplicate_due": False,    # a duplicate save was refused: code says DUPLICATE_LINES
+        "abusive_turn": None,      # the turn the judge last called abusive
+        "abuse_count": 0,          # abusive lines so far: 1 = warned, 2 = code ends the call
+        "abuse_handled": None,     # the turn code already answered (warning or hang-up)
         "reply": new_reply(),      # what the caller is hearing now (streaming, barge-in)
     })
     early_barges.clear()
@@ -2537,6 +2616,10 @@ def handle_turn(user_text, sink=None, reply_id=None):
     else:
         reply = run_agent(messages)
     current_verdict()       # make sure it's applied before the turn ends (voice, next turn's facts)
+    if abusive_now() and not call_state["ended"]:
+        # A plain reply was already spoken (speech doesn't wait for the judge): code's answer follows it.
+        line = answer_abuse(messages)
+        reply = f"{reply} {line}".strip() if reply else line
     if call_state["verbose"]:
         print("Jarvis:", reply)
     return reply

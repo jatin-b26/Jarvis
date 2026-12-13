@@ -57,6 +57,12 @@ Why each was rejected:
   10 callers then heard a fixed "say that again"); and it wrote 7 saved notes in the third person ("They
   said...", "The caller asked you..."). It made no false claims and was about 3.5x faster.
 
+**Update, 13 Dec 2026: gpt-5-mini is gone, so gpt-5.4-mini runs Jarvis now.** OpenAI shut gpt-5-mini down on
+11 Dec 2026; from then on every request got a 404 and every call fell back to the outage line. gpt-5.4-mini
+takes tools in Chat Completions only with reasoning "none". Its abusive-call failure is now handled in code (the
+judge quotes the insult, code checks the quote is in the caller's latest line, warns once, then hangs up). On the
+same 25-scenario eval, a turn takes 1.4 s median (gpt-5-mini "low": 2.2 s), p90 1.6-1.8 s (3.2-3.9 s).
+
 ## The judge choice
 
 The judge was chosen the same way, offline first (`judge_agreement.py`, 539 logged turns): on the two readings

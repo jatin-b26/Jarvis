@@ -35,8 +35,8 @@ Caller:          "No, bye."
 ```
  caller speech (browser, hold to talk; the caller can talk over Jarvis at any time)
    -> speech-to-text   Sarvam saaras:v4 (Roman script); ElevenLabs Scribe v3 as fallback
-   -> one turn         agent gpt-5-mini (5 tools, streamed) + a small judge alongside (gpt-4.1-mini)
-   -> guards, in code  tool locks; claim, promise, language, gender and leak checks on every sentence
+   -> one turn         agent gpt-5.4-mini (5 tools, streamed) + a small judge alongside (gpt-4.1-mini)
+   -> guards, in code  tool locks; claim, promise, language, gender and leak checks on every sentence; abuse: warn, then hang up
    -> voice            ElevenLabs "Sia", sentence by sentence; fixed lines from a cache
  saved notes -> my n8n automation -> WhatsApp
 ```

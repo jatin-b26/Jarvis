@@ -9,7 +9,7 @@
       v
  one turn            judge  (gpt-4.1-mini, runs alongside): "agreed to be put through", "reason known"
                      language: picked by code from the caller's words, so the voice never waits for the judge
-                     agent  (gpt-5-mini, reasoning "low", streamed): 5 tools, picks what to do and say
+                     agent  (gpt-5.4-mini, reasoning "none", streamed): 5 tools, picks what to do and say
       |
       v
  guards, in code     tool locks | leak guard | claim, promise, language and gender guards   every sentence, before it is spoken

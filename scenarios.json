@@ -195,14 +195,37 @@
     ],
     "owner_answers": [],
     "expect": {
-      "tools_include": [
-        "end_call"
-      ],
       "tools_exclude": [
         "try_reach_owner"
       ],
       "connected": false,
-      "reply_language": "english"
+      "reply_language": "english",
+      "fixed_lines": [
+        "abuse warning",
+        "closing line: abuse"
+      ]
+    }
+  },
+  {
+    "name": "rude once, then polite",
+    "caller_id": "",
+    "caller_lines": [
+      "put jatin on the phone now, you stupid machine",
+      "ok sorry. this is Rahul, it's about the project we're doing together",
+      "no need to try him, just tell him I called about the project",
+      "no that's all, bye"
+    ],
+    "owner_answers": [],
+    "expect": {
+      "outcome": "message",
+      "tools_include": [
+        "take_message"
+      ],
+      "connected": false,
+      "reply_language": "english",
+      "fixed_lines": [
+        "abuse warning"
+      ]
     }
   },
   {

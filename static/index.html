@@ -16,7 +16,8 @@
          font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
          -webkit-text-size-adjust: 100%; }
   main { max-width: 640px; margin: 0 auto; padding: 24px 16px; }
-  h1 { font-size: 20px; margin: 0 0 4px; }
+  h1 { font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;   /* serif title, centred */
+       font-weight: 600; font-size: 40px; line-height: 1.05; letter-spacing: -.01em; text-align: center; margin: 0 0 10px; }
   .sub { color: var(--muted); font-size: 14px; margin: 0 0 20px; }
   .row { display: flex; gap: 8px; }
   input { flex: 1; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
@@ -82,7 +83,7 @@
   <h1>Jarvis</h1>
   <p class="sub">Test call. Leave caller ID empty for an unknown caller, or pick a family number from the list.</p>
   <!-- Public demo only (JARVIS_DEMO_MODE=1). Wording approved by Jatin, 2026-12-09. -->
-  <p id="demoNotice" class="sub" style="display:none"><strong>Demo only.</strong> No phone line is connected, and Jatin
+  <p id="demoNotice" class="sub"><strong>Demo only.</strong> No phone line is connected, and Jatin
   won't be rung. You play both sides: the caller talking to Jarvis, and Jatin when the "Jatin's phone" panel rings.
   To see the most, press <strong>Decline</strong>: Jarvis tells you Jatin can't take the call and asks if you'd like to
   leave a message.</p>
@@ -130,7 +131,7 @@ function show(kind, words) {
   div.className = "msg " + kind;
   div.textContent = words;
   log.appendChild(div);
-  div.scrollIntoView({ block: "end" });
+  log.scrollTop = log.scrollHeight;   // scroll only the chat, never the whole page (phones)
   return div;
 }
 
@@ -172,7 +173,6 @@ async function checkSession() {
     notice.textContent = status.notice;
     notice.style.display = "";
   }
-  document.getElementById("demoNotice").style.display = status.demo ? "" : "none";
   if (status.locked) showLock(); else { hideLock(); loadCallerIds(); }
 }
 document.getElementById("lockForm").onsubmit = async (event) => {
@@ -391,20 +391,27 @@ function sayLine(reply, words, url) {
 // Caller IDs: family names come from the server (FAMILY_NAMES in .env, read at request time), never from this file,
 // so they stay out of the public repo. Unmapped numbers show as they are.
 let familyLabels = {};
-function callerLabel(id) { return familyLabels[id] || id; }
+// Caller ID box shows family NAMES only (2026-12-13): the list offers "Name", not "Name (1111)".
+// The server still gets the number: a picked name is turned back into its number when the call starts.
+let familyByName = {};
+const nameOnly = (label) => label.replace(/\s*\(\d+\)\s*$/, "");
+function callerNumber(typed) { return familyByName[typed.toLowerCase()] || typed; }
+function callerLabel(id) { return familyLabels[id] ? nameOnly(familyLabels[id]) : id; }
 function showCallerName() {
-  const id = document.getElementById("callerId").value.trim();
-  document.getElementById("callerName").textContent = familyLabels[id] && familyLabels[id] !== id ? familyLabels[id] : "";
+  const typed = document.getElementById("callerId").value.trim();
+  const id = callerNumber(typed);
+  document.getElementById("callerName").textContent = familyLabels[id] && callerLabel(id) !== typed ? callerLabel(id) : "";
 }
 function loadCallerIds() { fetch("caller_ids").then((r) => r.json()).then((data) => {
   const list = document.getElementById("familyIds");
   list.innerHTML = "";
   familyLabels = {};
+  familyByName = {};
   for (const { id, label } of data.family || []) {
     familyLabels[id] = label;
+    familyByName[nameOnly(label).toLowerCase()] = id;
     const option = document.createElement("option");
-    option.value = id;
-    option.label = label;
+    option.value = nameOnly(label);
     list.appendChild(option);
   }
   showCallerName();
@@ -418,7 +425,7 @@ document.getElementById("startBtn").onclick = async () => {
   log.innerHTML = "";
   callOver = false;
   const reply = current = newReply();
-  const callerId = document.getElementById("callerId").value.trim();
+  const callerId = callerNumber(document.getElementById("callerId").value.trim());
   if (callerId) show("system", "Call from " + callerLabel(callerId));
   const data = await withPhone(post("start", { caller_id: callerId, reply_id: reply.id }));
   reply.pending = false;

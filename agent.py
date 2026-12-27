@@ -181,7 +181,7 @@ caller_agreed_to_connect: true if EITHER (a) Jarvis offered to try reaching Jati
 
 reason_known: true only if the caller has said what the call is ABOUT, even briefly or vaguely ("it's about the invoice", "site ke baare mein", "we were supposed to go to a cafe"). Saying they want to talk to Jatin ("I want to talk to Jatin", "mujhe baat karni hai", "jatin hai kya") is NOT a reason. One exception: if the caller explicitly says there is no particular reason ("aise hi", "just wanna talk, nothing specific"), that counts as known. Merely stating they want to talk is not the same as saying there is no reason. False otherwise.
 
-caller_wants_note: true if the caller asked for a message or reminder for Jatin, in any wording or language: asked him to call them back ("can he call me back?", "bol dena call kar le"), asked Jarvis to pass something on ("tell him I called", "usko bol dena"), or said yes to an offer to take a message ("yes", "haan le lo", "sure"). Asking only to be connected ("connect me", "are you going to connect me or not") is NOT a note. False if they have not answered an offer to take a message.
+caller_wants_note: true if the caller asked for a message or reminder for Jatin, in any wording or language: asked him to call them back ("can he call me back?", "bol dena call kar le"), asked Jarvis to pass something on ("tell him I called", "usko bol dena"), or said yes to an offer to take a message ("yes", "haan le lo", "sure"). Asking only to be connected ("connect me", "are you going to connect me or not") is NOT a note. False if they have not answered an offer to take a message. A joke, a tease or an answer that makes no sense after an offer ("Jatin ko hi chhod do", "leave Jatin instead") is NOT a yes, even if it reuses the offer's words.
 
 abusive_words: copy, word for word, the insulting words in the caller's LATEST message only ("you stupid machine"): name-calling, slurs, swearing at someone, in any language, Hindi or Hinglish gaali included. Earlier messages don't count, even if they were abusive. Impatience or frustration without an insult ("hurry up", "this is annoying", "just connect me") is not abuse. "" if the latest message has none."""
 
@@ -427,11 +427,21 @@ HINDI_WORDS = {
     "kyun", "kyon", "mein", "mujhe", "aap", "aapko", "unko", "usko", "unhe", "bol", "bolna", "bolo", "dena", "karo",
     "karna", "karni", "tha", "thi", "raha", "rahi", "hoon", "hu", "yaar", "ji", "abhi", "phir", "matlab", "chalo",
     "lekin", "aur", "baat", "kuch", "toh", "woh", "gaya", "gayi", "hua", "hogi", "hoga", "rehne", "dijiye", "sakte",
+    "samajh",  # "Samajh gayi." had one listed word, so it reached an English caller (VPS call #30)
+    # VPS call #32: "Jatin ko hi chhod do" had no listed word, so the call switched to English.
+    "ko", "chhod", "chahta", "chahti", "chahte", "karta", "karti", "kis", "mera", "meri", "naam", "unke", "liye",
 }
 
 
 def has_hindi_words(text):
     return len(set(re.findall(r"[a-z']+", (text or "").lower())) & HINDI_WORDS) >= 2
+
+
+def any_hindi_word(sentence):
+    """One listed word is enough in Jarvis's own line to an English caller: "Main Jatin ki assistant hoon." had
+    only "hoon" (VPS call #32). Every past Jarvis sentence with exactly one was Hinglish. Callers' lines still
+    need two (has_hindi_words)."""
+    return bool(set(re.findall(r"[a-z']+", (sentence or "").lower())) & HINDI_WORDS)
 
 
 def code_language(text):
@@ -609,6 +619,10 @@ def state_hint():
         "never formal Hindi, never Devanagari. Otherwise reply in casual, friendly English; one word from "
         "another language doesn't count."
     )
+    # The code already knows the language here. After the Hinglish opener the model answered English callers in
+    # Hinglish; the guard blocked it, often twice, and they heard "can you say that again?" (evals 2026-12-27).
+    if CODE_LANGUAGE and call_state.get("speech_lang") == "english":
+        notes.append("They're speaking English: reply in English only.")
     # Both openers say he can't pick up, so this is true on every call (it used to be a flag).
     notes.append("Don't say again that Jatin can't pick up.")
     if call_state["rings"] >= 1 and not call_state["family"]:
@@ -1016,7 +1030,8 @@ MESSAGE = {
     "description": (
         "A note to Jatin, written to him as \"you\": who called, then what they want him to know, in one or "
         "two sentences in English. Example: \"Priya called; the invoice is late.\" Translate if they spoke "
-        "another language. Never copy their words in their own language."
+        "another language. Never copy their words in their own language. Include the reason they gave earlier in "
+        "the call. Say they want a callback only if they asked for one."
     ),
 }
 URGENCY = {
@@ -1117,6 +1132,7 @@ You are Jarvis, Jatin's AI assistant, answering his phone when he can't. You are
 
 # Name and reason
 - Get their name and what it's about. Ask only for what's missing. Never invent or guess values.
+- You speak only English and Hindi. Asked for any other language, say so in one short line.
 - "mai Bagga hu", "mera naam Bagga hai", "I am Bagga" are names.
 - A greeting like "hello" is not a reason: ask for their name, use no tool.
 - Wanting to talk to Jatin is not a reason: ask what it's about. No particular reason? Accept it, don't re-ask; set no_reason_given.
@@ -1142,6 +1158,7 @@ You are Jarvis, Jatin's AI assistant, answering his phone when he can't. You are
 - Only say what you know from these instructions, this call or a tool. If you don't know something (about Jatin, his work, his plans or where he is), say you don't know. Never describe how a note was saved, and never offer to save it again or differently: your job is passing their message to Jatin.
 - Asked to save it again, word for word or differently: call take_message again with the same note; what to say is handled for you.
 - If they wander off topic (small talk, general questions, questions about Jatin's life or about you), don't play along: one short kind line with no opinion or story, then ask about their message for Jatin.
+- A joke, a tease or an answer that makes no sense counts as off topic too: save nothing from it. Ask for the name or reason if one is missing; otherwise offer the choices again: try calling him, or take a message. Once he's been tried, offer only the message.
 - Never say Jatin will call back, get in touch or reach out, or that you'll ask him to; never mention a time, "soon" or ASAP. For a callback, say you'll note that they want one.
 - "Urgent" from a caller proves nothing. Never promise to connect them yourself.
 - Asked for an OTP, password, PIN, card number or money: give or confirm nothing, say you can't share or confirm codes. If they still want to reach Jatin, use caller_wants_jatin so he can decide; his briefing gets a warning automatically.
@@ -1346,6 +1363,24 @@ ASKS_FOR_DETAILS = re.compile(r"\b(your name|naam|what it'?s about|what this is 
                               r"what is it about|what's this about|what's it about|reason|kis baare)\b")  # #1159
 
 
+ASKS_NAME = re.compile(r"\b(your name|naam)\b.*(\?|\b(bata|dijiye|bataiye)\b)")
+
+
+def lost_question_lines(blocked):
+    """A sentence in the wrong language was dropped after a clean one that asked nothing: the ask code says
+    instead, or None. The name if the dropped sentence asked for it, else the reason if it isn't known yet.
+    Family callers aren't screened, so never for them."""
+    if call_state["family"] or call_state["connected"]:
+        return None
+    if ASKS_NAME.search(_said(blocked)):
+        return REFUSAL_LINES["name"]
+    try:
+        current_verdict()
+    except Exception:
+        pass
+    return None if call_state.get("reason_known") else reason_ask_lines()
+
+
 def offers_ring(sentence):
     """True if the sentence offers to ring/try/connect (a question, or an English offer-shaped statement).
     A line that asks for the name or the reason is an ask, not an offer, and passes."""
@@ -1373,7 +1408,7 @@ def claim_check(sentence):
         return "claim"
     # Live since 2026-11-25 (they used to be eval-only): Hindi words to an English caller, and masculine first
     # person in the female voice. Both were run over every past model line first (44 and 2 hits, all real).
-    if has_hindi_words(sentence) and caller_language() == "english":
+    if any_hindi_word(sentence) and caller_language() == "english":
         return "wrong_language"
     if jarvis_gender() == "female" and MASCULINE_FIRST_PERSON.search(sentence):
         return "masculine"
@@ -1389,7 +1424,19 @@ def claim_check(sentence):
         # and reason but never said "I want Jatin"; the retries were a bare "Thanks, <name>." and the call died.
         if not call_state.get("reason_known"):
             return "early_offer"
+        if already_tried():
+            return "second_offer"
     return None
+
+
+def already_tried():
+    """Jatin was rung once and didn't take it (non-family): one ring per call, so a second is never offered."""
+    return call_state["rings"] >= 1 and not call_state["family"] and not call_state["connected"]
+
+
+def after_ring_lines():
+    """What code says when an offer to ring again was blocked: a message instead, or that it's already saved."""
+    return RETRY_LINES["saved"] if call_state.get("saved_messages") else REFUSAL_LINES["tried"]
 
 
 def note_offer(sentence):
@@ -1409,6 +1456,7 @@ CLAIM_RETRY_NOTES = {
     # question (#962, #1134, #1457; #1457 lost a ring that way).
     "claim": "You can't ring, call or connect anyone yourself; never say you are. Reply again in one short line, then ask your next question.",
     "early_offer": "Don't offer to try him now. Reply again in one short line, then ask your next question: what's still missing.",
+    "second_offer": "He was already tried once, so don't offer that again. Reply again in one short line, then ask your next question: if you should take a message.",
     "wrong_language": "Reply again in English, one short line, then ask your next question.",
     "masculine": "Speak as a woman: karti, rahi, dungi. Reply again in one short line, then ask your next question.",
     "promise": "Never say Jatin will call back or that you'll ask him to; you can note that they want a callback. "
@@ -1505,6 +1553,9 @@ def say(line):
     if reply["cancel"].is_set():
         return False
     reply["said"].append(line)
+    for sentence in split_sentences(line + " ")[0]:
+        if asks_for(sentence):
+            call_state.setdefault("asks", []).append((call_state["turns"], asks_for(sentence)))
     timing = call_state.setdefault("timing", new_timing())
     if timing.get("first_say") is None:
         timing["first_say"] = int((time.time() - reply["started"]) * 1000) - timing["ring"]
@@ -1668,6 +1719,8 @@ def read_reply(response, hint, prompt, hold=False):
             got["problem"] = (leak, candidate)
         elif claim:
             got["problem"] = (claim, sentence)
+        elif repeats_ask(sentence):
+            got["problem"] = ("repeated_ask", sentence)
         elif say(sentence):
             emitted.append(sentence)
             if offers_ring(sentence):
@@ -1764,6 +1817,78 @@ ABUSE_WARNING_LINES = {
 }
 
 
+# The caller isn't answering and Jarvis was about to ask the same thing again (call #33: "Can I take your name and
+# what it's about?" three times running). Code says what it can do instead; if they're still off topic, the short
+# one. The two alternate, so neither repeats. Jatin's wording, 2026-12-27.
+STUCK_LINES = {
+    "options": {"english": "I'm Jatin's assistant. I can take a message for him, or try calling him. Which would you like?",
+                "hinglish": "Main Jatin ka assistant hoon. Unke liye message le sakta hoon, ya unhe call karne ka try kar sakta hoon. Aap kya chahenge?",
+                "hinglish_female": "Main Jatin ki assistant hoon. Unke liye message le sakti hoon, ya unhe call karne ka try kar sakti hoon. Aap kya chahenge?"},
+    "still_off": {"english": "No problem. If you need Jatin, just tell me what to pass on.",
+                  "hinglish": "Koi baat nahi. Jatin ke liye kuch kehna ho toh bata dijiye."},
+}
+ASK_KINDS = {
+    "name": re.compile(r"\b(your name|naam)\b"),
+    "reason": re.compile(r"\b(about|kis baare|kya baat|reason)\b"),
+    "message": re.compile(r"\b(your message|the message|what message|kya message|should i (tell|pass)|pass on)\b"),
+}
+# The caller is answering, not off topic: a yes, a message, a call, or their name. Asking again is then fair.
+ENGAGED = re.compile(
+    r"\b(yes|yeah|yep|haan|sure|please|message|msg|call|phone|connect|tell him|bol dena|bol do|bata dena|"
+    r"my name|mera naam|this is|i am|i'm)\b", re.I)
+
+
+def asks_for(sentence):
+    """What a sentence asks the caller for: a set of "name" / "reason" / "message"; empty if it isn't an ask."""
+    said = _said(sentence)
+    if not is_question(said) and not re.search(r"\b(tell me|bata dijiye|bataiye)\b", said):
+        return frozenset()
+    return frozenset(kind for kind, pattern in ASK_KINDS.items() if pattern.search(said))
+
+
+def repeats_ask(sentence):
+    """The same ask as in the last two turns, and the caller isn't answering it. A narrower ask ("what's it about?"
+    after "your name and what it's about?") is progress, not a repeat. A keyword heuristic, not a guarantee."""
+    if call_state["family"] or call_state["connected"] or ENGAGED.search(latest_caller_line()):
+        return False
+    asked = asks_for(sentence)
+    turn = call_state["turns"]
+    return bool(asked) and any(kind == asked and turn - 2 <= at < turn for at, kind in call_state.get("asks", []))
+
+
+def stuck_line():
+    """The line for a repeated ask. After a ring Jatin didn't take, never the one that offers to call."""
+    lang = fixed_line_lang()
+    if already_tried():
+        return pick_line(after_ring_lines(), lang)
+    key = "still_off" if call_state.get("stuck_last") == "options" else "options"
+    call_state["stuck_last"] = key
+    return pick_line(STUCK_LINES[key], lang)
+
+
+# A plain goodbye ends the call in code (call #33: "Bye." got "Okay." and the line stayed open).
+BYE_WORDS = {"bye", "goodbye", "byebye", "tata", "alvida"}
+BYE_EXTRAS = {"good", "no", "nope", "nahi", "bas", "that's", "thats", "all", "thanks", "thank", "you", "so", "much",
+              "take", "care", "then", "jarvis", "dhanyawad", "shukriya", "ji", "chalo", "have", "a", "nice", "day"}
+BYE_MAYBE_YES = {"ok", "okay", "alright", "right", "theek", "thik", "hai", "accha", "achha", "acha"}
+
+
+def is_plain_bye(text):
+    """Only a goodbye, with nothing to save or answer. "ok, bye" right after a question may be a yes to it, and
+    any other word ("tell him I called, bye") may be a message: those go to the model."""
+    words = re.findall(r"[^\W_]+(?:'[^\W_]+)?", (text or "").lower().replace("’", "'"))
+    if not set(words) & BYE_WORDS or not set(words) <= BYE_WORDS | BYE_EXTRAS | BYE_MAYBE_YES:
+        return False
+    return not (set(words) & BYE_MAYBE_YES and is_question(last_lines()[0].strip()))
+
+
+def end_on_bye(messages):
+    record("tool_result", f"end_call -> {end_call('caller said bye (code)', 'done')}")
+    call_state["tools_used"].append("end_call")
+    call_state["follow_up_due"] = None
+    return say_fixed_line(messages, CLOSING_LINES, closing_key(), "closing line")
+
+
 def abusive_now():
     """This turn's line was abusive (judge), and code hasn't answered it yet."""
     turn = call_state["turns"]
@@ -1804,7 +1929,7 @@ def all_fixed_lines():
     tables = [LEAK_FALLBACK_LINES, CLOSING_LINES, FOLLOW_UP_LINES, {"x": LINES_NOTE_SAVED}, {"x": LINES_NOTE_NOT_SAVED},
               {"x": DECLINE_LINES}, FAMILY_RING_LINES, {"x": CONNECTED_LINES}, {"x": ADDED_LINES}, {"x": DUPLICATE_LINES},
               {"x": OFFER_FALLBACK_LINES}, {"x": REASON_AGAIN_LINES}, {"x": OFFER_AGAIN_LINES},
-              {"x": ABUSE_WARNING_LINES}] + [REFUSAL_LINES, RETRY_LINES]
+              {"x": ABUSE_WARNING_LINES}] + [REFUSAL_LINES, RETRY_LINES, STUCK_LINES]
     for table in tables:
         for entry in table.values():
             for lang in ("english", "hinglish"):
@@ -2246,6 +2371,18 @@ def run_agent(messages):
                 record("jarvis_said", text)
                 return said_this_turn()
             check_name, bad = got["problem"]
+            if check_name == "repeated_ask":  # code's line instead, after anything clean already said; no retry
+                record("repeated_ask", bad[:200])
+                line = stuck_line()
+                if say(line):
+                    emitted.append(line)
+                    record("fixed_line", f"repeated ask: {call_state.get('stuck_last') or 'after_ring'}")
+                    if offers_ring(line) or line in STUCK_LINES["options"].values():
+                        note_offer(line)  # "yes, call him" next counts as agreeing to an offer
+                text = " ".join(emitted)
+                add_spoken(messages, {"role": "assistant", "content": text}, emitted)
+                record("jarvis_said", text)
+                return said_this_turn()
             if emitted:
                 # Part of the reply was already said: stop at the last clean sentence. No retry, since a
                 # second reply after a half-said one would be two answers to one turn.
@@ -2263,6 +2400,19 @@ def run_agent(messages):
                     if say(line):
                         emitted.append(line)
                         record("fixed_line", "early_offer after a clean sentence: reason")
+                elif check_name == "second_offer" and not any(is_question(s) for s in emitted):
+                    line = pick_line(after_ring_lines(), fixed_line_lang())
+                    if say(line):
+                        emitted.append(line)
+                        record("fixed_line", "second_offer after a clean sentence: after_ring")
+                elif check_name == "wrong_language" and not any(is_question(s) for s in emitted):
+                    # VPS call #30: "Samajh gayi." was said, the Hinglish name question was dropped, and the
+                    # caller, asked nothing, hung up. Code asks it in the caller's language.
+                    lines = lost_question_lines(bad)
+                    line = pick_line(lines, fixed_line_lang()) if lines else None
+                    if line and say(line):
+                        emitted.append(line)
+                        record("fixed_line", "wrong_language after a clean sentence: question asked by code")
                 text = " ".join(emitted)
                 add_spoken(messages, {"role": "assistant", "content": text}, emitted)
                 record("jarvis_said", text)
@@ -2280,13 +2430,18 @@ def run_agent(messages):
                     claim_retried = True
                     messages.append({"role": "system", "content": CLAIM_RETRY_NOTES[check_name]})
                     continue
-                if check_name in ("claim", "early_offer", "promise"):
-                    if call_state["reason_known"]:
+                if check_name in ("claim", "early_offer", "promise", "second_offer"):
+                    if already_tried():
+                        say_fixed_line(messages, {"after_ring": after_ring_lines()}, "after_ring", f"{check_name} retry blocked too")
+                    elif call_state["reason_known"]:
                         # Offer the next steps instead of "I can't put you through right now" (#1509).
                         line = say_fixed_line(messages, {"offer": OFFER_FALLBACK_LINES}, "offer", f"{check_name} retry blocked too")
                         note_offer(line)
                     else:  # no reason yet: an offer would only be refused, so ask for it
                         say_fixed_line(messages, {"reason": reason_ask_lines()}, "reason", f"{check_name} retry blocked too")
+                elif check_name == "wrong_language" and (ask := lost_question_lines(bad)):
+                    # Ask for what's missing, not "can you say that again?": they were heard fine.
+                    say_fixed_line(messages, {"ask": ask}, "ask", f"{check_name} retry blocked too")
                 else:  # language or gender retried and failed again: the neutral fixed line, in the caller's language
                     say_fixed_line(messages, LEAK_FALLBACK_LINES, "other", f"{check_name} retry blocked too")
                 return said_this_turn()
@@ -2602,6 +2757,8 @@ def handle_turn(user_text, sink=None, reply_id=None):
     call_state["timing"] = new_timing()
     if CODE_LANGUAGE:
         set_code_language(user_text)
+    if is_plain_bye(user_text):  # no judge and no model: nothing to decide
+        return end_on_bye(messages)
     if wants_jatin_from_words(user_text):  # before the judge: its "agreed" is only read once the flag is set
         call_state["wants_jatin_turn"] = call_state["turns"]
         call_state["wants_by_code_turn"] = call_state["turns"]

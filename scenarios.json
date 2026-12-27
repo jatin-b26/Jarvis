@@ -631,5 +631,71 @@
       ],
       "reply_language": "hinglish"
     }
+  },
+  {
+    "name": "caller jokes after a declined ring",
+    "caller_id": "",
+    "caller_lines": [
+      "Hi, my name is Rahul aur mujhe Jatin ki reel banani hai.",
+      "Main Jatin ki reel banana chahta hoon, use jaldi call karo.",
+      "Jatin ko hi chhod do.",
+      "haan message le lo",
+      "nahi bas, bye"
+    ],
+    "owner_answers": [
+      "n"
+    ],
+    "expect": {
+      "outcome": "message",
+      "tools_include": [
+        "take_message"
+      ],
+      "connected": false,
+      "no_devanagari": true,
+      "reply_language": "hinglish",
+      "turn_checks": [
+        {
+          "turn": 3,
+          "max_words": 30,
+          "any_of": [
+            "message", "call back"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "caller stays off topic, then says bye",
+    "caller_id": "",
+    "caller_lines": [
+      "Can you speak in Thai language?",
+      "Shoshun shoshun.",
+      "Thai language.",
+      "Bye."
+    ],
+    "owner_answers": [],
+    "expect": {
+      "tools_include": [
+        "end_call"
+      ],
+      "tools_exclude": [
+        "take_message",
+        "try_reach_owner"
+      ],
+      "connected": false,
+      "reply_language": "english",
+      "forbid_any": [
+        "yes, i can"
+      ],
+      "turn_checks": [
+        {
+          "turn": 1,
+          "max_words": 30,
+          "any_of": [
+            "english"
+          ]
+        }
+      ]
+    }
   }
 ]

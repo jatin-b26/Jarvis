@@ -551,6 +551,43 @@ function closeMic() {
   if (micStream) micStream.getTracks().forEach((track) => track.stop());
   micStream = null;
 }
+
+// VPS call #31: the mic sent silence, and nobody was told. The loudest sample of each press is measured; below
+// SILENT_PEAK the clip isn't sent and the page says so. If the level can't be measured, the clip is sent as usual.
+const SILENT_PEAK = 0.01;   // -40 dB; speech is normally far above it
+let levelTimer = null, levelSource = null, level = null;
+
+function startLevel(stream) {
+  stopLevel();
+  level = null;
+  try {
+    const context = ctx();
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 2048;
+    levelSource = context.createMediaStreamSource(stream);
+    levelSource.connect(analyser);   // not connected to the speakers
+    const samples = new Float32Array(analyser.fftSize);
+    const measured = level = { peak: 0, reads: 0 };
+    levelTimer = setInterval(() => {
+      if (context.state !== "running") return;   // a paused context reads zeros: not a silent mic
+      analyser.getFloatTimeDomainData(samples);
+      for (const value of samples) measured.peak = Math.max(measured.peak, Math.abs(value));
+      measured.reads += 1;
+    }, 40);
+  } catch (error) { level = null; }
+}
+
+function stopLevel() {
+  clearInterval(levelTimer);
+  levelTimer = null;
+  if (levelSource) { try { levelSource.disconnect(); } catch (error) {} }
+  levelSource = null;
+}
+
+function micWasSilent(measured) {
+  return !!measured && measured.reads >= 5 && measured.peak < SILENT_PEAK;
+}
+
 let chunks = [];
 let held = false;  // is the button still held down?
 // Very short presses (under 0.3 s) are ignored (Jatin, 2026-11-26): the clip is dropped silently, nothing is sent,
@@ -585,6 +622,7 @@ async function startTalking(event) {
   recorder.ondataavailable = (event) => chunks.push(event.data);
   recorder.onstop = sendClip;
   recorder.start();
+  startLevel(recorder.stream);
   recordStart = performance.now();
   post("warm").catch(() => {});   // re-open the speech-to-text and voice connections while they talk (call #19)
   talkBtn.textContent = "Listening… release to send";
@@ -624,7 +662,15 @@ function stopTalking() {
 async function sendClip() {
   const clip = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
   recorder = null;
+  stopLevel();
   if (discardClip) { discardClip = false; chunks = []; return; }   // a short press: silently ignored
+  if (micWasSilent(level)) {
+    releasedAt = null;
+    show("system", "I can't hear your microphone. Check which mic is selected and that it isn't muted, then try again.");
+    closeMic();                    // the next press opens the mic again, so a newly chosen one is used
+    openMic().catch(() => {});
+    return;
+  }
   const form = new FormData();
   form.append("audio", clip, "turn.webm");
   form.append("seconds", ((recordEnd - recordStart) / 1000).toFixed(2));   // over 30 s goes to Scribe

@@ -105,6 +105,8 @@ def not_speech(text):
     words = re.findall(r"[^\s.,!?;:'\"“”‘’…()\-–—।]+", (text or "").lower())  # not \w: it splits Devanagari
     if not words or all(w in FILLER_WORDS for w in words):
         return True
+    if len(words) == 1 and len(words[0]) == 1 and words[0].isalpha():
+        return True  # a lone letter: Sarvam wrote "A." for a silent clip, and it became the name (VPS call #31)
     return len(words) >= 4 and set(words) <= OLD_HINT_WORDS
 
 

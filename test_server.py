@@ -249,7 +249,8 @@ client.post("/hangup")
 for _text, _want in [("", True), ("...", True), ("Hmm.", True), ("Umm, uh", True), ("हम्म", True),
                      ("Jarvis, Jatin, phone call, English, Hindi, Hinglish", True),
                      ("haan", False), ("Haan.", False), ("ok", False), ("bye", False), ("Thank you.", False),
-                     ("Jatin se baat karni thi", False), ("hmm, ok try him", False)]:
+                     ("Jatin se baat karni thi", False), ("hmm, ok try him", False),
+                     ("A.", True), ("I", True), ("A", True), ("5", False), ("A Kumar", False), ("Aru", False)]:
     check(f"not_speech({_text!r}) == {_want}", voice.not_speech(_text) == _want)
 voice.transcribe = fake_stt("Hmm.", 60)
 client.post("/start", json={})
@@ -538,7 +539,7 @@ check("family Accept -> connected straight away, no opener",
       out.get("r") and out["r"]["ended"] is True and out["r"]["outcome"] == "connected" and out["r"]["reply"] is None)
 
 print("closing line: code says goodbye after end_call, not the model")
-def end_turn(reason, lang="english", setup=None, text="bye", kind="done"):
+def end_turn(reason, lang="english", setup=None, text="that is everything from my side", kind="done"):
     """One turn where the model calls end_call. Returns (reply, model requests made, events)."""
     client.post("/start", json={})
     if setup:
@@ -573,11 +574,11 @@ check("'sales' in the reason but kind=done -> no spam line (keyword match gone)"
 check("end_call schema requires kind with the three values",
       [t for t in agent.tools if t["function"]["name"] == "end_call"][0]["function"]["parameters"]["required"] == ["reason", "kind"]
       and list(agent.END_KINDS) == ["done", "spam", "abuse"])
-r, _, _ = end_turn("caller said bye", setup=lambda: agent.call_state.update(outcome="message"))
+r, _, _ = end_turn("caller said bye", setup=lambda: agent.call_state.update(outcome="message"), text="bye")
 check("message saved -> message line", r["reply"] == agent.CLOSING_LINES["message"]["english"])
 check("reminder lines are gone (2026-12-01)", "reminder" not in agent.CLOSING_LINES and "reminder" not in agent.FOLLOW_UP_LINES
       and "family_reminder" not in agent.CLOSING_LINES)
-r, _, _ = end_turn("caller said bye", setup=lambda: agent.call_state.update(outcome="message", speech_lang="hinglish"))
+r, _, _ = end_turn("caller said bye", setup=lambda: agent.call_state.update(outcome="message", speech_lang="hinglish"), text="bye")
 check("Hinglish call, judge reads final 'bye' as English -> still the Hinglish line (locked voice, #242)",
       r["reply"] == agent.pick_line(agent.CLOSING_LINES["message"], "hinglish"))
 r, _, _ = end_turn("caller said bye", setup=lambda: agent.call_state.update(family=True, outcome="message"))
@@ -738,7 +739,7 @@ client.post("/hangup")
 # Run B: an end_call with a kind outside done/spam/abuse is refused and the call goes on.
 client.post("/start", json={})
 stubbed([reply(tool_calls=[tool("end_call", reason="caller said bye", kind="maybe")]), reply("Okay, anything else?")])
-r = client.post("/turn", json={"text": "bye"}).get_json()
+r = client.post("/turn", json={"text": "that is everything from my side"}).get_json()
 check("bad kind -> refused, call not ended",
       r["ended"] is False and "end_call" in agent.call_state["tools_blocked"]
       and any(row["kind"] == "tool_result" and "kind must be done, spam or abuse" in row["detail"] for row in db.replay(agent.call_state["call_id"])))

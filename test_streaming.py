@@ -693,15 +693,124 @@ check("#1032: Hindi words to an English caller -> never said, English retry said
       said == ["What's it about?"] and any(d.startswith("wrong_language:") for d in events("claim_guard")))
 said = claim_turn([FakeStream([text_chunk("Kya baat hai, kya batana hai?")]), FakeStream([text_chunk("Theek hai, kya batana hai?")])],
                   text="hi this is priya", wants=None, reason=False)
-check("retry still in Hinglish -> the English fixed line", said == ["Sorry, can you say that again?"])
+check("retry still in Hinglish, reason unknown -> code asks the reason in English, not 'say that again'",
+      said == ["Could you tell me what it's about first?"])
+said = claim_turn([FakeStream([text_chunk("Kya baat hai, kya batana hai?")]), FakeStream([text_chunk("Theek hai, kya batana hai?")])],
+                  text="it's about the website invoice", wants=None, reason=True)
+check("retry still in Hinglish, nothing missing -> the neutral English fixed line", said == ["Sorry, can you say that again?"])
+said = claim_turn([FakeStream([text_chunk("Main Jatin ki assistant hoon. "), text_chunk("Aap mujhe Jarvis hi boliye.")]),
+                   FakeStream([text_chunk("I'm Jarvis. What's it about?")])], text="Can I call you Maya?", reason=False)
+check("VPS #32: a line with one Hindi word is blocked for an English caller, the English retry is said",
+      said == ["I'm Jarvis.", "What's it about?"] and len(model_requests) == 2)
+check("VPS #32: 'Jatin ko hi chhod do.' is Hinglish; English lines stay English",
+      agent.code_language("Jatin ko hi chhod do.") == "hinglish"
+      and agent.code_language("can you leave him a message") == "english"
+      and agent.code_language("Can I call you Maya?") == "english")
+print("call #33: the same question three times, and a goodbye that didn't end the call")
+ASK = "Can I take your name and what it's about?"
+
+
+def call_33(lines, **state):
+    """Several turns of one call; the model answers each (text, reply) pair. Returns what was said per turn."""
+    new_call()
+    agent.call_state.update(speech_lang="english", lang="english", **state)
+    turns = []
+    JUDGE.update(lang="english", reason=False)
+    for n, (text, answer) in enumerate(lines):
+        said = []
+        script(FakeStream([text_chunk(answer)]))
+        agent.handle_turn(text, sink=said.append, reply_id=f"c33-{n}")
+        turns.append(said)
+    JUDGE.update(lang="english", reason=True)
+    return turns
+
+
+options, still_off = (agent.STUCK_LINES[k]["english"] for k in ("options", "still_off"))
+t = call_33([("Can you speak in Thai language?", "Sorry, I only speak English and Hindi. " + ASK),
+             ("Shoshun shoshun.", ASK), ("Thai language.", ASK), ("Bye.", "Okay.")])
+check("a repeated question becomes the options line, then the short one", t[1] == [options] and t[2] == [still_off])
+check("'Bye.' -> the goodbye line, call ended, no model request",
+      t[3] == [agent.CLOSING_LINES["nothing_saved"]["english"]] and agent.call_state["ended"] and not model_requests)
+t = call_33([("hello there friend", ASK), ("what's the weather today", "I can't help with that. " + ASK)])
+check("a clean sentence before the repeat is kept", t[1] == ["I can't help with that.", options])
+t = call_33([("can I speak in Thai", ASK), ("my name is Neha", "What's it about?")])
+check("a narrower question is progress, not a repeat", t[1] == ["What's it about?"])
+t = call_33([("can I speak in Thai", ASK), ("Shoshun.", ASK), ("okay take a message", ASK)])
+check("they choose a message -> asking for the details again is allowed", t[2] == [ASK])
+t = call_33([("can I speak in Thai", ASK), ("Shoshun.", ASK)], rings=1)
+check("already rung once -> the line never offers to call", t[1] == [agent.REFUSAL_LINES["tried"]["english"]])
+new_call()
+agent.call_state["messages"].append({"role": "assistant", "content": "Should I take a message for him?"})
+for text, want in [("Bye.", True), ("no, bye", True), ("nahi bas, bye", True), ("thank you, bye bye", True), ("ok bye", False),
+                   ("tell him I called, bye", False), ("haan, bye", False), ("ok", False), ("no thanks", False)]:
+    agent.call_state["messages"].append({"role": "user", "content": text})
+    check(f"plain goodbye after an offer: {text!r} -> {want}", agent.is_plain_bye(text) == want)
+check("the prompt is honest about languages", "You speak only English and Hindi." in agent.SYSTEM_PROMPT)
+for lang in ("english", "hinglish"):
+    for entry in agent.STUCK_LINES.values():
+        line = agent.pick_line(entry, lang)
+        check(f"stuck line is cached and clean ({lang}): {line[:30]!r}", line in agent.all_fixed_lines()[lang]
+              and not agent.MASCULINE_FIRST_PERSON.search(line) and not agent.promises_callback(line)
+              and agent.leak_check(line, agent.state_hint(), agent.SYSTEM_PROMPT) is None)
+
+
+def after_ring_turn(streams, **state):
+    new_call()
+    agent.call_state.update(wants_jatin_turn=1, reason_known=True, turns=4, rings=1, speech_lang="hinglish", lang="hinglish", **state)
+    said = []
+    script(*streams)
+    JUDGE.update(lang="hinglish", reason=True)
+    agent.handle_turn("Jatin ko hi chhod do.", sink=said.append, reply_id="ar")
+    JUDGE.update(lang="english", reason=True)
+    return said
+
+
+RING_OFFER = "Main unko call karne ka try karun, ya aap message chhodna chahte hain?"
+said = after_ring_turn([FakeStream([text_chunk(RING_OFFER)]), FakeStream([text_chunk("Unke liye message le loon?")])])
+check("already rung once: another offer to call is blocked, the message-only retry is said",
+      said == ["Unke liye message le loon?"] and any(d.startswith("second_offer:") for d in events("claim_guard")))
+said = after_ring_turn([FakeStream([text_chunk(RING_OFFER)]), FakeStream([text_chunk(RING_OFFER)])])
+check("already rung once, the retry offers again -> code offers only a message",
+      said == [agent.REFUSAL_LINES["tried"]["hinglish"]])
+said = after_ring_turn([FakeStream([text_chunk("Theek hai. "), text_chunk(RING_OFFER)])])
+check("already rung once, offer after a clean sentence -> code offers only a message",
+      said == ["Theek hai.", agent.REFUSAL_LINES["tried"]["hinglish"]])
+said = after_ring_turn([FakeStream([tool_chunk(0, "m1", "take_message", '{"caller_name": "Rahul", "message": "Rahul called; he wants you to call him back."}')])])
+check("VPS #32: a joke after the decline line saves nothing; code offers only a message",
+      said == [agent.pick_line(agent.REFUSAL_LINES["no_note_asked"], "hinglish")]
+      and not db.reminders_for_call(agent.call_state["call_id"]))
+said = claim_turn([FakeStream([text_chunk(RING_OFFER)])], text="Jatin ko hi chhod do.", lang="hinglish", reason=True)
+check("not rung yet: offering to call or take a message is still fine", said == [RING_OFFER])
+NAME_ASK = "Aapka naam bata sakte hain, aur yeh kis cheez ke baare mein hai?"
+said = claim_turn([FakeStream([text_chunk("Samajh gayi. "), text_chunk(NAME_ASK)]),
+                   FakeStream([text_chunk("Got it. Can I take your name?")])],
+                  text="can you please tell him the bot is not working", reason=True)
+check("VPS #30: 'Samajh gayi.' to an English caller is blocked too, and the English retry is said",
+      said == ["Got it.", "Can I take your name?"] and len(model_requests) == 2)
+said = claim_turn([FakeStream([text_chunk("Got it. "), text_chunk(NAME_ASK)])],
+                  text="can you please tell him the bot is not working", reason=True)
+check("name question dropped after a clean sentence -> code asks the name in English, one request, in the history",
+      said == ["Got it.", "Could I have your name first?"] and len(model_requests) == 1
+      and "Could I have your name first?" in json.dumps(agent.call_state["messages"])
+      and "Aapka naam" not in json.dumps(agent.call_state["messages"]))
+said = claim_turn([FakeStream([text_chunk("Got it. "), text_chunk("Kis baare mein baat karni thi?")])],
+                  text="hi this is priya calling", reason=False)
+check("reason question dropped, reason unknown -> code asks the reason in English",
+      said == ["Got it.", "Could you tell me what it's about first?"])
+said = claim_turn([FakeStream([text_chunk("Got it. "), text_chunk("Aur kuch baat hai?")])],
+                  text="it's about the website invoice", reason=True)
+check("something else dropped, reason known -> nothing added", said == ["Got it."])
+said = claim_turn([FakeStream([text_chunk("Can I take your name? "), text_chunk("Kis baare mein baat karni thi?")])],
+                  text="hi can I speak to him", reason=False)
+check("a question was already said -> no second one", said == ["Can I take your name?"])
 new_call()
 agent.call_state.update(turns=3, speech_lang="hinglish", lang="hinglish")
 said = []
 script(FakeStream([text_chunk("Theek hai, bata dungi.")]))
-JUDGE["lang"] = "english"                           # a bare "bye": the judge reads English, the call stays Hinglish
-agent.handle_turn("bye", sink=said.append, reply_id="lb")
+JUDGE["lang"] = "english"                           # a bare "ok ok": the judge reads English, the call stays Hinglish
+agent.handle_turn("ok ok", sink=said.append, reply_id="lb")
 JUDGE["lang"] = "english"
-check("bare 'bye' keeps the last clear language: a Hinglish reply passes", said == ["Theek hai, bata dungi."])
+check("bare 'ok ok' keeps the last clear language: a Hinglish reply passes", said == ["Theek hai, bata dungi."])
 said = claim_turn([FakeStream([text_chunk("Samajh gaya, Suresh ji.")]), FakeStream([text_chunk("Samajh gayi, Suresh ji.")])],
                   text="mera naam Suresh hai, paise ke baare mein baat karni thi", lang="hinglish", wants=None, reason=True)
 check("#1067: 'Samajh gaya' never said; the retry 'Samajh gayi' is", said == ["Samajh gayi, Suresh ji."]
